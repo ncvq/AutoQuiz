@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AutoQuiz sample form</title>
+<style>
+  body { font: 18px/1.5 system-ui, sans-serif; max-width: 40rem; margin: 3rem auto; padding: 0 1rem; }
+  label, textarea, select { display: block; }
+  fieldset, section { margin: 0 0 3rem; }
+  textarea { width: 100%; min-height: 9rem; }
+</style>
+<h1>Software fundamentals</h1>
+<form>
+  <section>
+    <label for="hashing">Why is hashing different from encryption?</label>
+    <textarea id="hashing" name="hashing"></textarea>
+  </section>
+  <fieldset>
+    <legend>Which protocol encrypts web traffic?</legend>
+    <label><input type="radio" name="protocol" value="http"> HTTP</label>
+    <label><input type="radio" name="protocol" value="https"> HTTPS</label>
+    <label><input type="radio" name="protocol" value="ftp"> FTP</label>
+  </fieldset>
+  <fieldset>
+    <legend>Which of these are programming languages?</legend>
+    <label><input type="checkbox" name="language" value="python"> Python</label>
+    <label><input type="checkbox" name="language" value="png"> PNG</label>
+    <label><input type="checkbox" name="language" value="rust"> Rust</label>
+  </fieldset>
+  <section>
+    <label for="files">Which format stores an image?</label>
+    <select id="files" name="files">
+      <option value="">Choose an answer</option>
+      <option value="txt">TXT</option>
+      <option value="png">PNG</option>
+      <option value="wav">WAV</option>
+    </select>
+  </section>
+  <p>End of sample form</p>
+</form>
+</html>

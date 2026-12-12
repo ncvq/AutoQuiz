@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>AutoQuiz</title>
+<link rel="stylesheet" href="panel.css">
+<main>
+  <header class="brand">
+    <h1><span aria-hidden="true">&gt;</span> AutoQuiz</h1>
+  </header>
+  <form>
+    <fieldset>
+      <legend>Answer source</legend>
+      <div class="modes">
+        <label><input type="radio" name="mode" value="ollama" checked><span>Local</span></label>
+        <label><input type="radio" name="mode" value="groq"><span>Cloud</span></label>
+        <label><input type="radio" name="mode" value="file"><span>Answer key</span></label>
+      </div>
+      <section id="ollama">
+        <label for="model">Ollama model</label>
+        <input id="model" value="qwen2.5:3b" required>
+        <p>Uses Ollama at 127.0.0.1:11434.</p>
+      </section>
+      <section id="groq" hidden>
+        <label for="preset">Groq preset</label>
+        <select id="preset"><option value="">New or one-time key</option></select>
+        <label for="key">Groq API key</label>
+        <input id="key" type="password" autocomplete="off" required disabled>
+        <div class="preset-actions">
+          <input id="presetName" aria-label="Preset name" placeholder="Preset name" maxlength="60">
+          <button type="button" id="save">Save</button>
+          <button type="button" id="remove" hidden>Delete</button>
+        </div>
+        <p>Saved keys stay in this browser profile, unencrypted. Groq receives questions and choices when you fill.</p>
+      </section>
+      <section id="file" hidden>
+        <label for="fileInput">JSON answer file</label>
+        <input id="fileInput" type="file" accept=".json,application/json" required disabled>
+        <p>Use question wording and the displayed option labels.</p>
+      </section>
+      <label id="navigation" hidden><input type="checkbox" id="next" checked> Auto-next on Google Forms</label>
+    </fieldset>
+    <button type="submit" disabled>Fill unanswered fields</button>
+  </form>
+  <p role="status" aria-live="polite">Ready. Review answers before submitting.</p>
+</main>
+<script type="module" src="panel.js"></script>
+</html>

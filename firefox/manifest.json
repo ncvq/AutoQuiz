@@ -1,0 +1,45 @@
+{
+  "manifest_version": 3,
+  "name": "AutoQuiz",
+  "version": "1.1.1",
+  "description": "Fill the current form from your answers, local Ollama, or Groq.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "formsift@formsift.local",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": {
+        "required": [
+          "none"
+        ],
+        "optional": [
+          "websiteContent"
+        ]
+      }
+    }
+  },
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage"
+  ],
+  "optional_host_permissions": [
+    "http://127.0.0.1/*",
+    "https://api.groq.com/*",
+    "https://docs.google.com/*"
+  ],
+  "action": {
+    "default_title": "Fill this tab with AutoQuiz",
+    "default_popup": "panel.html",
+    "default_icon": {
+      "64": "icon.png"
+    }
+  },
+  "background": {
+    "scripts": [
+      "background.js"
+    ]
+  },
+  "icons": {
+    "64": "icon.png"
+  }
+}

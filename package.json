@@ -1,0 +1,7 @@
+{
+  "name": "autoquiz",
+  "private": true,
+  "type": "module",
+  "scripts": {"start": "node cli.js", "test": "node --test"},
+  "dependencies": {"playwright": "1.65.0"}
+}
