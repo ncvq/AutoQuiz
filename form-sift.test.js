@@ -213,24 +213,39 @@ test('Google Forms follows Next across documents and leaves submission and inval
   const page = await browser.newPage();
   const base = 'https://docs.google.com/forms/d/e/fixture/';
   await page.route(base + '**', route => {
-    const first = route.request().url().endsWith('viewform');
+    const step = Number(new URL(route.request().url()).searchParams.get('step'));
+    const labels = ['Name', 'City', 'Country', 'Language'];
+    const last = step === labels.length - 1;
     return route.fulfill({ contentType: 'text/html', body: `
       <form action="${base}formResponse">
-        <input type="hidden" name="pageHistory" value="${first ? '0' : '0,2'}">
-        <label for="answer">${first ? 'Name' : 'City'}</label><input id="answer">
+        <input type="hidden" name="pageHistory" value="${labels.map((_, i) => i).slice(0, step + 1).join(',')}">
+        <label for="answer">${labels[step]}</label><input id="answer">
         <div role="alert"></div>
-        <div role="button" onclick="${first
-          ? "if (answer.value) location.href='formResponse'; else document.querySelector('[role=alert]').textContent='Required'"
-          : "document.body.dataset.submitted='true'"}">${first ? 'Next' : 'Submit'}</div>
+        <div role="button" onclick="${!last
+          ? `if (answer.value) location.href='formResponse?step=${step + 1}'; else document.querySelector('[role=alert]').textContent='Required'`
+          : "document.body.dataset.submitted='true'"}">${last ? 'Submit' : 'Next'}</div>
       </form>` });
   });
   let listener;
+  let normalizedUrl = false;
+  let changeSection = false;
+  let changeQuestion = false;
   const original = globalThis.browser;
   t.after(() => { globalThis.browser = original; });
   globalThis.browser = {
     runtime: { onMessage: { addListener(fn) { listener = fn; } } },
     tabs: { onRemoved: { addListener() {} } },
     scripting: { async executeScript({ func, args }) {
+      const applying = func.name === 'scanFields' && args[2];
+      if (applying && page.url().endsWith('?step=2')) await page.reload();
+      if (applying && page.url().endsWith('viewform') && !normalizedUrl) {
+        await page.evaluate(() => history.replaceState(null, '', 'viewform?usp=preview'));
+        normalizedUrl = true;
+      }
+      if (applying && changeQuestion) await page.locator('label').evaluate(label => { label.textContent = 'Email'; });
+      if (applying && changeSection) {
+        await page.locator('[name="pageHistory"]').evaluate(input => { input.value = '0,3'; });
+      }
       const handle = await page.evaluateHandle(func => (0, eval)(`(${func})`), func.toString());
       const result = await handle.evaluate((fn, args) => fn(...args), args);
       return [{ result }];
@@ -245,9 +260,69 @@ test('Google Forms follows Next across documents and leaves submission and inval
     assert.equal(job.running, false, job.message);
     return job.message;
   }
-  assert.match(await fill({ Name: 'Ada', City: 'Manila' }), /Filled 2 of 2/);
-  assert.equal(await page.locator('#answer').inputValue(), 'Manila');
+  assert.match(await fill({ Name: 'Ada', City: 'Manila', Country: 'Philippines', Language: 'Filipino' }), /Filled 4 of 4/);
+  assert.equal(await page.locator('#answer').inputValue(), 'Filipino');
   assert.equal(await page.locator('body').getAttribute('data-submitted'), null);
   assert.match(await fill({ City: 'Manila' }), /highlighted answers/);
   assert.equal(page.url(), base + 'viewform');
+  changeQuestion = true;
+  assert.match(await fill({ Name: 'Ada' }), /Questions or choices changed/);
+  assert.equal(await page.locator('#answer').inputValue(), '');
+  changeQuestion = false;
+  changeSection = true;
+  assert.match(await fill({ Name: 'Ada' }), /section changed/);
+  assert.equal(await page.locator('#answer').inputValue(), '');
+});
+
+test('Groq retries the same question after a rate limit and stops on prolonged limits', async (t) => {
+  const { ask, validateModelOptions } = await import('./firefox/answers.js');
+  const config = validateModelOptions({ provider: 'groq', model: 'test', apiKey: 'test' });
+  const waits = [];
+  const run = () => ask(config, 'Capital of France?', { choices: [] }, seconds => waits.push(seconds));
+  let delay = '2';
+  const request = t.mock.method(globalThis, 'fetch', async () => {
+    if (delay === null) return Response.json({ status: 'completed', output: [
+      { type: 'message', content: [{ type: 'output_text', text: '{"answer":"Paris"}' }] },
+    ] });
+    return new Response(null, { status: 429, headers: delay ? { 'Retry-After': delay } : {} });
+  });
+  const timers = t.mock.method(globalThis, 'setTimeout', fn => fn());
+  timers.mock.mockImplementationOnce(fn => { delay = null; fn(); });
+  assert.equal(await run(), 'Paris');
+  assert.equal(timers.mock.calls[0].arguments[1], 2000);
+  assert.equal(request.mock.calls[0].arguments[1].body, request.mock.calls[1].arguments[1].body);
+  delay = '3600';
+  await assert.rejects(run(), /3600/);
+  delay = '';
+  await assert.rejects(run(), /Groq rate limit/);
+  assert.deepEqual(waits, [2, 10, 20, 40]);
+});
+
+test('popup requests authentication only for Cloud and respects permission denial', async t => {
+  const browser = await chromium.launch({ executablePath: process.env.FORM_SIFT_CHROMIUM });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.route('https://popup.test/*', route => route.fulfill({ path: 'firefox' + new URL(route.request().url()).pathname }));
+  await page.addInitScript(() => {
+    window.requests = [];
+    window.browser = {
+      tabs: { query: async () => [{ id: 1, url: 'https://example.org/' }] },
+      storage: { local: { get: async () => ({}) } },
+      permissions: { request: async data => { requests.push(data); return false; } },
+      runtime: { sendMessage: async msg => { if (msg.type === 'start') throw Error('Unexpected fill'); } },
+    };
+  });
+  await page.goto('https://popup.test/panel.html');
+  for (const cloud of [false, true]) {
+    if (cloud) {
+      await page.getByText('Cloud', { exact: true }).click();
+      await page.locator('#key').fill('dummy');
+    }
+    await page.getByRole('button', { name: 'Fill unanswered fields' }).click();
+    assert.match(await page.getByRole('status').textContent(), /Permission required/);
+  }
+  assert.deepEqual(await page.evaluate(() => requests), [
+    { origins: ['http://127.0.0.1/*'], data_collection: ['websiteContent'] },
+    { origins: ['https://api.groq.com/*'], data_collection: ['websiteContent', 'authenticationInfo'] },
+  ]);
 });

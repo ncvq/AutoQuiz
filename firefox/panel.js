@@ -95,6 +95,7 @@ form.addEventListener('change', () => {
 form.addEventListener('submit', async (event) => {
   event.preventDefault();
   const mode = form.elements.mode.value;
+  const cloud = mode === 'groq';
   localError = false;
   button.disabled = true;
   const autoNext = googleForm && document.querySelector('#next').checked;
@@ -104,7 +105,6 @@ form.addEventListener('submit', async (event) => {
     let model;
     let apiKey;
     if (mode !== 'file') {
-      const cloud = mode === 'groq';
       model = cloud ? 'openai/gpt-oss-120b' : document.querySelector('#model').value.trim();
       apiKey = cloud ? document.querySelector('#key').value.trim() : undefined;
       validateModelOptions({ provider: mode, model, apiKey });
@@ -112,7 +112,7 @@ form.addEventListener('submit', async (event) => {
     }
     if (origins.length) {
       const permissions = { origins };
-      if (mode !== 'file') permissions.data_collection = ['websiteContent'];
+      if (mode !== 'file') permissions.data_collection = cloud ? ['websiteContent', 'authenticationInfo'] : ['websiteContent'];
       if (!await browser.permissions.request(permissions)) throw new Error('Permission required for the selected fill options.');
     }
     if (mode === 'file') {

@@ -16,7 +16,7 @@ function validateModelOptions({ model, provider = 'ollama', endpoint, apiKey }) 
   return { model, endpoint, apiKey, cloud };
 }
 
-async function ask({ cloud, endpoint, model, apiKey }, question, { choices, multiple, maxLength, type }) {
+async function ask({ cloud, endpoint, model, apiKey }, question, { choices, multiple, maxLength, type }, onRetry) {
   const choiceNumbers = choices.map((_, index) => String(index + 1));
   const choice = { type: 'string', enum: choiceNumbers };
   const answer = choices.length
@@ -40,7 +40,7 @@ async function ask({ cloud, endpoint, model, apiKey }, question, { choices, mult
     options: { temperature: 0, num_predict: 512 },
   };
   const url = cloud?.url ?? new URL('/api/generate', endpoint ?? 'http://127.0.0.1:11434');
-  const response = await fetch(url, {
+  const send = () => fetch(url, {
     method: 'POST',
     headers,
     redirect: 'error',
@@ -48,6 +48,18 @@ async function ask({ cloud, endpoint, model, apiKey }, question, { choices, mult
     body: JSON.stringify(body),
   });
   const service = cloud?.name ?? 'Ollama';
+  let response = await send();
+  for (let attempt = 0; service === 'Groq' && response.status === 429; attempt++) {
+    const requested = Number(response.headers.get('Retry-After'));
+    const seconds = requested > 0 ? Math.ceil(requested) : 10 * 2 ** attempt;
+    if (attempt >= 3 || seconds > 90) {
+      const when = requested > 0 ? `in ${seconds} seconds` : 'later';
+      throw new Error(`Groq rate limit (HTTP 429). Try again ${when} or switch to Local.`);
+    }
+    onRetry?.(seconds);
+    await new Promise(resolve => setTimeout(resolve, seconds * 1000));
+    response = await send();
+  }
   if (!response.ok) throw new Error(`${service} returned HTTP ${response.status}`);
   const data = await response.json();
   let text = data.response;

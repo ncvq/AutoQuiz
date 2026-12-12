@@ -34,21 +34,26 @@ async function fill({ tabId, mode, model, apiKey, autoNext, answers: suppliedAns
     while (true) {
       if (current) visited.add(current.section);
       const token = crypto.randomUUID();
-      const questions = await runInTab(scanFields, token, current?.url);
+      const questions = await runInTab(scanFields, token, current);
       if (!questions.length && !autoNext) throw new Error('No supported unanswered fields found. Open the form’s respondent page.');
       total += questions.length;
-      if (total > MAX_QUESTIONS) throw new Error('Reached the 80-question limit. Review this section and run again.');
+      if (questions.length > MAX_QUESTIONS) throw new Error('This section exceeds the 80-question limit.');
       const answers = [];
       for (const [index, data] of questions.entries()) {
         const prefix = autoNext ? `Section ${visited.size}. ` : '';
-        job.message = `${prefix}Checking question ${index + 1} of ${questions.length}…`;
+        const progress = `${prefix}Checking question ${index + 1} of ${questions.length}…`;
+        job.message = progress;
         const key = questionKey(data.question);
         if (supplied && !supplied.has(key)) continue;
-        const raw = supplied ? answerByLabel(supplied.get(key), data) : await ask(config, data.question, data);
+        const raw = supplied ? answerByLabel(supplied.get(key), data) : await ask(config, data.question, data, seconds => {
+          job.message = `${progress} Groq rate limit. Retrying at ${new Date(Date.now() + seconds * 1000).toLocaleTimeString()}.`;
+        });
         const answer = validateAnswer(raw, data);
         if (answer !== null) answers.push([index, answer]);
       }
-      filled += await runInTab(applyFields, token, answers);
+      filled += current
+        ? await runInTab(scanFields, token, current, { questions, answers })
+        : await runInTab(applyFields, token, answers);
       if (!autoNext) break;
       const result = await runInTab(googleSection, current.formId, current.section);
       if (result.stopped) throw new Error(result.stopped);
@@ -70,6 +75,7 @@ async function fill({ tabId, mode, model, apiKey, autoNext, answers: suppliedAns
 
 async function waitForSection(runInTab, googleSection, previous) {
   const deadline = Date.now() + 15000;
+  let candidate;
   while (Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 300));
     // The previous document may disappear while Firefox injects the check.
@@ -77,7 +83,10 @@ async function waitForSection(runInTab, googleSection, previous) {
     if (!page) continue;
     if (page.stopped) throw new Error(page.stopped);
     if (page.invalid) throw new Error('Check the highlighted answers before continuing.');
-    if (page.section !== previous.section) return page;
+    // Next can update pageHistory before the new document arrives.
+    if (page.section !== previous.section && page.section === candidate?.section
+        && page.history === candidate.history && page.url === candidate.url) return page;
+    candidate = page;
   }
   throw new Error('Next section did not load. Check required answers and try again.');
 }

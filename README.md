@@ -2,9 +2,22 @@
 
 AutoQuiz fills supported browser forms using a local answer file, Ollama, or a cloud model. It includes a Firefox extension and a Chromium command-line tool. Review your answers before submitting.
 
-## Firefox extension
+## Try AutoQuiz in Firefox or Zen
 
-Open `about:debugging#/runtime/this-firefox` in Firefox 140+ or Zen. Choose **Load Temporary Add-on** and select [firefox/manifest.json](firefox/manifest.json). Firefox removes temporary add-ons at restart. [Mozilla loading instructions](https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/)
+Use Firefox 140+ or a compatible Zen version. The extension runs directly in your browser. No Node.js, npm or build step is needed.
+
+1. Download [the source ZIP](https://github.com/ncvq/autoquiz/archive/refs/heads/main.zip) and extract it. If you already have a packaged extension such as `AutoQuiz-1.1.7.zip`, keep it zipped.
+2. Paste `about:debugging#/runtime/this-firefox` into the address bar.
+3. Click **Load Temporary Add-on**. For the extracted source, select `autoquiz-main/firefox/manifest.json`. For a packaged extension, select the ZIP itself.
+4. Open a form, select **AutoQuiz** from the Extensions menu, choose an answer source and click **Fill unanswered fields**. Review the results before submitting.
+
+Firefox removes temporary extensions on restart. Repeat steps 2 and 3 with the same files to load AutoQuiz again. [Mozilla loading instructions](https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/)
+
+**Try it without an API key or model.** In the extracted source, open `demo.html` in Firefox. Choose **Answer key**, select `demo.answers.json` and click **Fill unanswered fields**. Check that the four questions are filled.
+
+## Firefox extension settings
+
+[Extension privacy policy](PRIVACY.md)
 
 Open your form in a signed-in tab and click **AutoQuiz** in the Extensions menu. The toolbar popup targets the current tab. You can close the popup while a fill is running and reopen it to check progress. Choose a source and click **Fill unanswered fields**. Review and submit on the original page. On Google Forms respondent pages, **Auto-next** is enabled by default. Allow access to docs.google.com when prompted so AutoQuiz can follow the form across page loads. It clicks **Next** or **Susunod** and continues with the same source, including sections with no matching answers. It stops at validation errors, repeated sections, or the final page. Submission is manual. Uncheck Auto-next to review each section before advancing.
 

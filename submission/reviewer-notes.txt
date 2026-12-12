@@ -1,0 +1,18 @@
+AutoQuiz 1.1.7 for Firefox Desktop
+
+The ZIP contains the complete readable extension source. No build, bundled libraries, remote executable code or additional source archive is needed. The developer deleted the previous AutoQuiz listing (formsift@formsift.local) while review was pending. This submission uses a new Gecko ID because the deleted ID is reserved. The separate Node CLI is outside the extension.
+
+Test without an account, API key or model
+
+1. Download demo.html and demo.answers.json from https://github.com/ncvq/autoquiz using the raw file downloads. Put them in an empty directory. From that directory run python3 -m http.server 8765 --bind 127.0.0.1 and open http://127.0.0.1:8765/demo.html in Firefox.
+2. Open AutoQuiz, choose Answer key, select demo.answers.json and click Fill unanswered fields. Expect the hashing explanation, HTTPS, Python and Rust, and PNG. The popup should report four detected questions filled. No model request is made.
+3. Reload the sample, type your own explanation and repeat. The existing text should be preserved. Stop the test server with Ctrl+C.
+
+Optional features
+
+• Google Forms — On a test form you control, create two required short-answer sections titled with questions "City" and "Country". Open the respondent link. Select Answer key with a JSON file containing {"City":"Manila","Country":"Philippines"}. Leave Auto-next enabled and grant docs.google.com access. Expect Next to advance and the final Submit button to remain untouched.
+• Local — Run Ollama with qwen2.5:3b installed. Allow the extension origin in OLLAMA_ORIGINS if prompted by a 403, then restart Ollama. Open a fresh sample form, select Local and grant localhost and website content permissions. Answers vary.
+• Cloud — Saving, updating and deleting a dummy preset can be tested without making a request. For live answers use a valid personal Groq key on a fresh sample and grant api.groq.com, website content and authentication permissions. No developer account with AutoQuiz is needed. No credentials are bundled. Do not submit private data.
+• Declining a requested permission should stop the fill. The answer-key demo remains available without model permissions.
+
+activeTab and scripting read and fill the invoked tab. Optional Google Docs access allows subsequent sections to load. Storage retains user-saved presets locally. Model output is parsed as JSON and validated against field constraints. The extension does not submit forms.

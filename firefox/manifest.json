@@ -1,18 +1,19 @@
 {
   "manifest_version": 3,
   "name": "AutoQuiz",
-  "version": "1.1.1",
+  "version": "1.1.7",
   "description": "Fill the current form from your answers, local Ollama, or Groq.",
   "browser_specific_settings": {
     "gecko": {
-      "id": "formsift@formsift.local",
+      "id": "{44cdf3a3-d75e-4971-9eb4-2606b38c4273}",
       "strict_min_version": "140.0",
       "data_collection_permissions": {
         "required": [
           "none"
         ],
         "optional": [
-          "websiteContent"
+          "websiteContent",
+          "authenticationInfo"
         ]
       }
     }

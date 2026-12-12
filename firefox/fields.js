@@ -1,6 +1,17 @@
 // Firefox serializes this function into the active tab's isolated extension world.
-export function scanFields(token, expectedUrl) {
-  if (expectedUrl && location.href !== expectedUrl) throw new Error('Tab changed. Scan again.');
+export function scanFields(token, expectedPage, pending) {
+  const scannedUrl = location.href;
+  if (expectedPage) {
+    const form = document.querySelector('form[action*="/formResponse"]');
+    const formPath = path => path.replace(/\/viewform$/, '/formResponse');
+    if (!form || location.origin !== 'https://docs.google.com'
+        || formPath(location.pathname) !== formPath(new URL(expectedPage.url).pathname)) {
+      throw new Error('The tab left the original Google Form.');
+    }
+    if (form.querySelector('[name="pageHistory"]')?.value !== expectedPage.history) {
+      throw new Error('The Google Forms section changed during filling. Review the current section.');
+    }
+  }
   const visible = (node) => node?.getClientRects().length && getComputedStyle(node).visibility === 'visible';
   const forms = [...document.forms].filter(visible);
   const hosted = document.querySelector('#question-list');
@@ -91,13 +102,21 @@ export function scanFields(token, expectedUrl) {
     }
     return filled;
   }
-  globalThis.formSiftRun = { token, url: location.href, apply };
-  return entries.map(({ data }) => data);
+  const questions = entries.map(({ data }) => data);
+  if (pending) {
+    // A Google Forms reload can discard the original document while the model answers.
+    if (JSON.stringify(questions) !== JSON.stringify(pending.questions)) {
+      throw new Error('Questions or choices changed during filling. Review the current section.');
+    }
+    return apply(pending.answers);
+  }
+  if (!expectedPage) globalThis.formSiftRun = { token, isCurrent: () => location.href === scannedUrl, apply };
+  return questions;
 }
 
 export function applyFields(token, answers) {
   const run = globalThis.formSiftRun;
-  if (!run || run.token !== token || run.url !== location.href) throw new Error('Tab changed. Scan again.');
+  if (!run || run.token !== token || !run.isCurrent()) throw new Error('Tab changed. Scan again.');
   delete globalThis.formSiftRun;
   return run.apply(answers);
 }
@@ -125,5 +144,5 @@ export function googleSection(expectedForm, advanceFrom) {
     next.click();
     return { advanced: true };
   }
-  return { formId, section, invalid, url: location.href };
+  return { formId, section, history, invalid, url: location.href };
 }
