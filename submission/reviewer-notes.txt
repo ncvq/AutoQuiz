@@ -1,4 +1,4 @@
-AutoQuiz 1.1.7 for Firefox Desktop
+AutoQuiz 1.2.6 for Firefox Desktop
 
 The ZIP contains the complete readable extension source. No build, bundled libraries, remote executable code or additional source archive is needed. The developer deleted the previous AutoQuiz listing (formsift@formsift.local) while review was pending. This submission uses a new Gecko ID because the deleted ID is reserved. The separate Node CLI is outside the extension.
 
@@ -12,7 +12,7 @@ Optional features
 
 • Google Forms — On a test form you control, create two required short-answer sections titled with questions "City" and "Country". Open the respondent link. Select Answer key with a JSON file containing {"City":"Manila","Country":"Philippines"}. Leave Auto-next enabled and grant docs.google.com access. Expect Next to advance and the final Submit button to remain untouched.
 • Local — Run Ollama with qwen2.5:3b installed. Allow the extension origin in OLLAMA_ORIGINS if prompted by a 403, then restart Ollama. Open a fresh sample form, select Local and grant localhost and website content permissions. Answers vary.
-• Cloud — Saving, updating and deleting a dummy preset can be tested without making a request. For live answers use a valid personal Groq key on a fresh sample and grant api.groq.com, website content and authentication permissions. No developer account with AutoQuiz is needed. No credentials are bundled. Do not submit private data.
+• Cloud — Saving, updating and deleting a dummy preset can be tested without making a request. Select another provider and verify the key clears. For live answers choose a model, use a personal key for the selected provider on a fresh sample and grant its API host, website content and authentication permissions. No developer account with AutoQuiz is needed. No credentials are bundled. Do not submit private data.
 • Declining a requested permission should stop the fill. The answer-key demo remains available without model permissions.
 
 activeTab and scripting read and fill the invoked tab. Optional Google Docs access allows subsequent sections to load. Storage retains user-saved presets locally. Model output is parsed as JSON and validated against field constraints. The extension does not submit forms.

@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline/promises';
 import { chromium } from 'playwright';
 import { fillForm, validateModelOptions } from './form-sift.js';
+import { CLOUD_PROVIDERS } from './firefox/answers.js';
 
 async function main() {
   const { values, positionals } = parseArgs({
@@ -14,7 +15,7 @@ async function main() {
     },
   });
   if (values.help) {
-    console.log('Usage: npm start -- <form-url> (--answers <answers.json> | --model <model-name> [--provider ollama|openai|groq] [--endpoint <ollama-url>]) [--form <css-selector>] [--language <tesseract-code>] [--wait]');
+    console.log(`Usage: npm start -- <form-url> (--answers <answers.json> | --model <model-name> [--provider ollama|${[...CLOUD_PROVIDERS.keys()].join('|')}] [--endpoint <ollama-url>]) [--form <css-selector>] [--language <tesseract-code>] [--wait]`);
     return;
   }
   if (positionals.length !== 1 || (!values.answers && !values.model?.trim())) {
@@ -28,8 +29,7 @@ async function main() {
   const answers = values.answers ? JSON.parse((await readFile(values.answers, 'utf8')).replace(/^\uFEFF/, '')) : undefined;
   if (answers === undefined) validateModelOptions(values);
   const browserEnv = { ...process.env };
-  delete browserEnv.OPENAI_API_KEY;
-  delete browserEnv.GROQ_API_KEY;
+  for (const { key } of CLOUD_PROVIDERS.values()) delete browserEnv[key];
   const browser = await chromium.launch({
     headless: false, executablePath: process.env.FORM_SIFT_CHROMIUM, env: browserEnv,
   });

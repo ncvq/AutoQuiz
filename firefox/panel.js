@@ -1,11 +1,17 @@
-import { indexAnswers, validateModelOptions } from './answers.js';
+import { CLOUD_PROVIDERS, validateModelOptions } from './answers.js';
 
 const form = document.querySelector('form');
 const status = document.querySelector('[role=status]');
 const button = form.querySelector('[type=submit]');
+const cancel = document.querySelector('#cancel');
+const next = document.querySelector('#next');
+const chooseFile = document.querySelector('#chooseFile');
+const removeFile = document.querySelector('#removeFile');
 const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
 const tabId = tab.id;
 let localError = false;
+let job;
+let starting = false;
 const googleForm = /^https:\/\/docs\.google\.com\/forms\/(?:u\/\d+\/)?d\/(?:e\/)?[\w-]+\/(?:viewform|formResponse)(?:[?#]|$)/.test(tab.url);
 document.querySelector('#navigation').hidden = !googleForm;
 
@@ -13,118 +19,228 @@ const preset = document.querySelector('#preset');
 const presetName = document.querySelector('#presetName');
 const keyInput = document.querySelector('#key');
 const remove = document.querySelector('#remove');
-const { groqPresets = [], selectedPreset = '' } = await browser.storage.local.get(['groqPresets', 'selectedPreset']);
-const presets = new Map(groqPresets);
+const save = document.querySelector('#save');
+const provider = document.querySelector('#provider');
+const cloudModel = document.querySelector('#cloudModel');
+const customModel = document.querySelector('#customModel');
+const storage = browser.storage.local;
+const { cloudPresets, groqPresets = [], selectedPreset, answerMode = 'ollama', autoNext = true, answerFile: savedFile } =
+  await storage.get(['cloudPresets', 'groqPresets', 'selectedPreset', 'answerMode', 'autoNext', 'answerFile']);
+let answerFile = savedFile;
+let presets = new Map(cloudPresets ?? groqPresets.map(([name, key]) =>
+  [name, { provider: 'groq', model: CLOUD_PROVIDERS.get('groq').models[0], key }]));
+
+for (const [id, service] of CLOUD_PROVIDERS) provider.add(new Option(service.name, id));
+
+function showCustomModel() {
+  customModel.hidden = customModel.labels[0].hidden = Boolean(cloudModel.value);
+  customModel.disabled = customModel.hidden;
+}
 
 function selectPreset(name) {
+  const saved = presets.get(name);
   preset.value = name;
   presetName.value = name;
-  keyInput.value = presets.get(name) || '';
-  remove.hidden = !name;
-  document.querySelector('#save').textContent = name ? 'Update' : 'Save';
+  if (saved) provider.value = saved.provider;
+  const service = CLOUD_PROVIDERS.get(provider.value);
+  cloudModel.replaceChildren(...service.models.map(id => new Option(id, id)), new Option('Other model…', ''));
+  const model = saved?.model ?? service.models[0];
+  cloudModel.value = service.models.includes(model) ? model : '';
+  customModel.value = cloudModel.value ? '' : model;
+  showCustomModel();
+  keyInput.value = saved?.key ?? '';
+  keyInput.placeholder = `Paste your ${service.name} key`;
+  document.querySelector('#recipient').textContent = provider.value === 'openrouter'
+    ? 'OpenRouter shares questions and choices with the model provider.'
+    : `${service.name} receives questions and choices when you fill.`;
+  remove.hidden = !saved;
+  save.textContent = saved ? 'Update' : 'Save preset';
 }
-for (const name of presets.keys()) preset.add(new Option(name, name));
-selectPreset(presets.has(selectedPreset) ? selectedPreset : '');
 
-preset.addEventListener('change', () => {
-  selectPreset(preset.value);
-  browser.storage.local.set({ selectedPreset: preset.value });
-});
+function showPresets(selected) {
+  preset.replaceChildren(new Option('New or one-time key', ''));
+  for (const [name, saved] of presets) {
+    preset.add(new Option(`${name} · ${CLOUD_PROVIDERS.get(saved.provider).name}`, name));
+  }
+  selectPreset(presets.has(selected) ? selected : '');
+}
+showPresets(selectedPreset);
+
+function switchPreset(name) {
+  selectPreset(name);
+  localError = false;
+  showJob();
+  storage.set({ selectedPreset: name }).catch(error => {
+    localError = true;
+    status.textContent = error.message;
+  });
+}
+preset.addEventListener('change', () => switchPreset(preset.value));
+provider.addEventListener('change', () => switchPreset(''));
+cloudModel.addEventListener('change', showCustomModel);
 
 async function changePreset(deleting) {
   localError = true;
   const name = presetName.value.trim();
   const key = keyInput.value.trim();
+  const model = cloudModel.value || customModel.value.trim();
   const updated = new Map(presets);
   if (!deleting) {
-    if (!name || !key) {
-      status.textContent = 'Enter a preset name and API key.';
+    if (!name || !key || !model) {
+      status.textContent = 'Enter a model, API key and preset name to save.';
       return;
     }
     if (updated.has(name) && name !== preset.value) {
-      status.textContent = 'That name is in use. Select it to update the key.';
+      status.textContent = 'That preset name is in use. Choose another name or select the preset to update it.';
       return;
     }
   }
   updated.delete(preset.value);
-  if (!deleting) updated.set(name, key);
+  if (!deleting) updated.set(name, { provider: provider.value, model, key });
   const selected = deleting ? '' : name;
   try {
-    await browser.storage.local.set({ groqPresets: [...updated], selectedPreset: selected });
-    if (preset.value) {
-      presets.delete(preset.value);
-      preset.remove(preset.selectedIndex);
-    }
-    if (!deleting) {
-      presets.set(name, key);
-      preset.add(new Option(name, name));
-    }
-    selectPreset(selected);
+    await storage.set({ cloudPresets: [...updated], groqPresets: [], selectedPreset: selected });
+    presets = updated;
+    showPresets(selected);
     status.textContent = deleting ? 'Preset deleted.' : 'Preset saved.';
   } catch (error) {
     status.textContent = error.message;
   }
 }
-document.querySelector('#save').addEventListener('click', () => changePreset(false));
+save.addEventListener('click', () => changePreset(false));
+presetName.addEventListener('keydown', event => {
+  if (event.key !== 'Enter' || event.isComposing) return;
+  event.preventDefault();
+  save.click();
+});
 remove.addEventListener('click', () => changePreset(true));
 
-function showJob(job) {
-  status.textContent = job?.message || 'Ready. Review answers before submitting.';
-  button.disabled = Boolean(job?.running);
-  form.querySelector('fieldset').disabled = Boolean(job?.running);
+function showJob() {
+  if (job?.running || !localError) status.textContent = job?.message || 'Ready. Review answers before submitting.';
+  const busy = starting || Boolean(job?.running);
+  button.disabled = busy || (form.elements.mode.value === 'file' && !answerFile);
+  cancel.hidden = !job?.running;
+  cancel.disabled = Boolean(job?.cancelling);
+  form.querySelector('fieldset').disabled = busy;
 }
+
+cancel.addEventListener('click', async () => {
+  cancel.disabled = true;
+  try {
+    job = await browser.runtime.sendMessage({ type: 'cancel', tabId });
+    showJob();
+  } catch (error) {
+    status.textContent = error.message;
+    cancel.disabled = false;
+  }
+});
+
+function showAnswerFile() {
+  document.querySelector('#savedFile').hidden = !answerFile;
+  document.querySelector('#filename').textContent = answerFile?.name ?? '';
+  chooseFile.textContent = answerFile ? 'Replace JSON file' : 'Choose JSON file';
+}
+
+function showSource() {
+  for (const section of form.querySelectorAll('fieldset fieldset')) {
+    section.disabled = section.hidden = section.id !== form.elements.mode.value;
+  }
+}
+
+function showError(error) {
+  localError = true;
+  status.textContent = error.message;
+}
+
+form.elements.mode.value = answerMode;
+next.checked = autoNext;
+showSource();
+showAnswerFile();
+
+storage.onChanged.addListener(changes => {
+  if (!changes.answerFile) return;
+  answerFile = changes.answerFile.newValue;
+  showAnswerFile();
+  showJob();
+});
+
+chooseFile.addEventListener('click', () => browser.tabs.create({ url: 'import.html', openerTabId: tabId }).catch(showError));
+removeFile.addEventListener('click', () => storage.remove('answerFile').then(() => chooseFile.focus()).catch(showError));
+next.addEventListener('change', () => storage.set({ autoNext: next.checked }).catch(showError));
+form.addEventListener('change', event => {
+  if (event.target.name !== 'mode') return;
+  showSource();
+  showJob();
+  storage.set({ answerMode: form.elements.mode.value }).catch(showError);
+});
+
+const exportButton = document.querySelector('#export');
+exportButton.addEventListener('click', async () => {
+  exportButton.disabled = true;
+  localError = true;
+  status.textContent = 'Reading form structure…';
+  try {
+    const template = await browser.runtime.sendMessage({ type: 'export-form', tabId });
+    const file = new Blob([JSON.stringify(template, null, 2) + '\n'], { type: 'application/json' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(file);
+    link.download = 'autoquiz-answer-key.json';
+    link.click();
+    const url = link.href;
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    status.textContent = `Exported ${template.questions.length} questions from ${template.sections.length} section(s).`;
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    exportButton.disabled = false;
+  }
+});
 
 async function refresh() {
   try {
-    const job = await browser.runtime.sendMessage({ type: 'status', tabId });
-    if (job?.running || !localError) showJob(job);
+    job = await browser.runtime.sendMessage({ type: 'status', tabId });
+    showJob();
   } catch (error) {
     status.textContent = error.message;
   }
 }
-await refresh();
-setInterval(refresh, 1000);
-
-form.addEventListener('change', () => {
-  for (const section of form.querySelectorAll('section')) {
-    section.hidden = section.id !== form.elements.mode.value;
-    section.querySelector('input').disabled = section.hidden;
-  }
-});
-
 form.addEventListener('submit', async (event) => {
   event.preventDefault();
-  const mode = form.elements.mode.value;
-  const cloud = mode === 'groq';
+  if (starting || job?.running) return;
+  const cloud = form.elements.mode.value === 'cloud';
+  const mode = cloud ? provider.value : form.elements.mode.value;
   localError = false;
-  button.disabled = true;
-  const autoNext = googleForm && document.querySelector('#next').checked;
+  starting = true;
+  showJob();
+  const autoNext = googleForm && next.checked;
   const origins = autoNext ? ['https://docs.google.com/*'] : [];
   try {
-    let answers;
+    const answers = mode === 'file' ? answerFile?.answers : undefined;
     let model;
     let apiKey;
-    if (mode !== 'file') {
-      model = cloud ? 'openai/gpt-oss-120b' : document.querySelector('#model').value.trim();
-      apiKey = cloud ? document.querySelector('#key').value.trim() : undefined;
-      validateModelOptions({ provider: mode, model, apiKey });
-      origins.push(cloud ? 'https://api.groq.com/*' : 'http://127.0.0.1/*');
+    if (mode === 'file') {
+      if (!answers) throw new Error('Choose a JSON answer file first.');
+    } else {
+      model = cloud ? cloudModel.value || customModel.value.trim() : document.querySelector('#model').value.trim();
+      apiKey = cloud ? keyInput.value.trim() : undefined;
+      if (cloud && !apiKey) throw new Error('Enter the API key for the selected provider.');
+      const config = validateModelOptions({ provider: mode, model, apiKey });
+      origins.push(cloud ? new URL(config.cloud.url).origin + '/*' : 'http://127.0.0.1/*');
     }
     if (origins.length) {
       const permissions = { origins };
       if (mode !== 'file') permissions.data_collection = cloud ? ['websiteContent', 'authenticationInfo'] : ['websiteContent'];
       if (!await browser.permissions.request(permissions)) throw new Error('Permission required for the selected fill options.');
     }
-    if (mode === 'file') {
-      answers = JSON.parse((await document.querySelector('#fileInput').files[0].text()).replace(/^\uFEFF/, ''));
-      indexAnswers(answers);
-    }
-    const job = await browser.runtime.sendMessage({ type: 'start', tabId, mode, model, apiKey, answers, autoNext });
-    if (job.error) throw new Error(job.error);
-    showJob(job);
+    const started = await browser.runtime.sendMessage({ type: 'start', tabId, mode, model, apiKey, answers, autoNext });
+    if (started.error) throw new Error(started.error);
+    job = started;
   } catch (error) {
-    localError = true;
-    status.textContent = error.message;
-    button.disabled = false;
+    showError(error);
+  } finally {
+    starting = false;
+    showJob();
   }
 });
+await refresh();
+setInterval(refresh, 1000);

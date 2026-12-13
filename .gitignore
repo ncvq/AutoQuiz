@@ -1,6 +1,6 @@
 node_modules/
 *.zip
-!AutoQuiz-1.1.7.zip
+!AutoQuiz-1.2.6.zip
 design-drafts/
 AGENTS.md
 .env
@@ -8,3 +8,4 @@ AGENTS.md
 .agents/
 .aws/
 .codex/
+.rederive/

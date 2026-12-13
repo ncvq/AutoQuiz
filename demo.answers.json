@@ -1,6 +1,58 @@
 {
-  "Why is hashing different from encryption?": "Hashing produces a digest. Encryption can be reversed with the appropriate key.",
-  "Which protocol encrypts web traffic?": "HTTPS",
-  "Which of these are programming languages?": ["Python", "Rust"],
-  "Which format stores an image?": "PNG"
+  "version": 1,
+  "sections": [
+    {
+      "number": 1,
+      "title": ""
+    }
+  ],
+  "questions": [
+    {
+      "section": 1,
+      "question": "Why is hashing different from encryption?",
+      "type": "textarea",
+      "choices": [],
+      "multiple": false,
+      "answer": "Hashing produces a digest. Encryption can be reversed with the appropriate key."
+    },
+    {
+      "section": 1,
+      "question": "Which protocol encrypts web traffic?",
+      "type": "radio",
+      "choices": [
+        "HTTP",
+        "HTTPS",
+        "FTP"
+      ],
+      "multiple": false,
+      "answer": "HTTPS"
+    },
+    {
+      "section": 1,
+      "question": "Which of these are programming languages?",
+      "type": "checkbox",
+      "choices": [
+        "Python",
+        "PNG",
+        "Rust"
+      ],
+      "multiple": true,
+      "answer": [
+        "Python",
+        "Rust"
+      ]
+    },
+    {
+      "section": 1,
+      "question": "Which format stores an image?",
+      "type": "select-one",
+      "choices": [
+        "TXT",
+        "PNG",
+        "WAV"
+      ],
+      "multiple": false,
+      "answer": "PNG"
+    }
+  ]
 }
