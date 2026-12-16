@@ -7,11 +7,16 @@ const cancel = document.querySelector('#cancel');
 const next = document.querySelector('#next');
 const chooseFile = document.querySelector('#chooseFile');
 const removeFile = document.querySelector('#removeFile');
+const mcpUrl = document.querySelector('#mcpUrl');
+const mcpToken = document.querySelector('#mcpToken');
+const mcpToggle = document.querySelector('#mcpToggle');
+const mcpState = document.querySelector('#mcpState');
 const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
 const tabId = tab.id;
 let localError = false;
 let job;
 let starting = false;
+let mcp = { connected: false, connecting: false, url: 'http://127.0.0.1:39481', error: null };
 const googleForm = /^https:\/\/docs\.google\.com\/forms\/(?:u\/\d+\/)?d\/(?:e\/)?[\w-]+\/(?:viewform|formResponse)(?:[?#]|$)/.test(tab.url);
 document.querySelector('#navigation').hidden = !googleForm;
 
@@ -115,10 +120,21 @@ presetName.addEventListener('keydown', event => {
 });
 remove.addEventListener('click', () => changePreset(true));
 
+function showMcp() {
+  mcpUrl.disabled = mcpToken.disabled = mcp.connected || mcp.connecting;
+  mcpToggle.disabled = mcp.connecting;
+  mcpToggle.textContent = mcp.connected ? 'Disconnect' : mcp.connecting ? 'Connecting…' : 'Connect';
+  mcpState.textContent = mcp.connected
+    ? `Connected to ${mcp.url}. External MCP agents can scan and fill the active tab.`
+    : mcp.error || 'Disconnected. Run npm run mcp and paste the bridge token.';
+}
+
 function showJob() {
   if (job?.running || !localError) status.textContent = job?.message || 'Ready. Review answers before submitting.';
   const busy = starting || Boolean(job?.running);
-  button.disabled = busy || (form.elements.mode.value === 'file' && !answerFile);
+  const mode = form.elements.mode.value;
+  button.hidden = mode === 'mcp';
+  button.disabled = busy || mode === 'mcp' || (mode === 'file' && !answerFile);
   cancel.hidden = !job?.running;
   cancel.disabled = Boolean(job?.cancelling);
   form.querySelector('fieldset').disabled = busy;
@@ -145,6 +161,7 @@ function showSource() {
   for (const section of form.querySelectorAll('fieldset fieldset')) {
     section.disabled = section.hidden = section.id !== form.elements.mode.value;
   }
+  if (form.elements.mode.value === 'mcp') showMcp();
 }
 
 function showError(error) {
@@ -196,9 +213,57 @@ exportButton.addEventListener('click', async () => {
   }
 });
 
+mcpToggle.addEventListener('click', async () => {
+  localError = true;
+  try {
+    if (mcp.connected) {
+      const res = await browser.runtime.sendMessage({ type: 'mcp-disconnect' });
+      if (res?.mcp) mcp = res.mcp;
+      showMcp();
+      status.textContent = 'Disconnected from MCP bridge.';
+      return;
+    }
+    let parsed;
+    try {
+      parsed = new URL(mcpUrl.value.trim());
+    } catch {
+      throw new Error('Enter a valid local MCP bridge URL (http://127.0.0.1:PORT).');
+    }
+    if (parsed.protocol !== 'http:' || parsed.hostname !== '127.0.0.1') {
+      throw new Error('MCP bridge URL must use http://127.0.0.1.');
+    }
+    const token = mcpToken.value.trim();
+    if (!token) throw new Error('Enter the MCP bridge token.');
+    const granted = await browser.permissions.request({
+      origins: ['http://127.0.0.1/*'],
+      data_collection: ['websiteContent'],
+    });
+    if (!granted) throw new Error('Permission required for the local MCP bridge.');
+    mcp = { ...mcp, connecting: true, error: null };
+    showMcp();
+    const res = await browser.runtime.sendMessage({ type: 'mcp-connect', url: parsed.origin, token });
+    if (res?.mcp) mcp = res.mcp;
+    showMcp();
+    status.textContent = `Connected to MCP bridge at ${mcp.url}.`;
+  } catch (error) {
+    mcp = { ...mcp, connected: false, connecting: false, error: error.message };
+    showMcp();
+    showError(error);
+  }
+});
+
 async function refresh() {
   try {
-    job = await browser.runtime.sendMessage({ type: 'status', tabId });
+    const [tabStatus, mcpStatus] = await Promise.all([
+      browser.runtime.sendMessage({ type: 'status', tabId }),
+      browser.runtime.sendMessage({ type: 'mcp-status' }).catch(() => null),
+    ]);
+    job = tabStatus;
+    if (mcpStatus?.mcp) {
+      mcp = mcpStatus.mcp;
+      if (mcp.url && !mcpUrl.matches(':focus')) mcpUrl.value = mcp.url;
+      showMcp();
+    }
     showJob();
   } catch (error) {
     status.textContent = error.message;
@@ -206,7 +271,7 @@ async function refresh() {
 }
 form.addEventListener('submit', async (event) => {
   event.preventDefault();
-  if (starting || job?.running) return;
+  if (starting || job?.running || form.elements.mode.value === 'mcp') return;
   const cloud = form.elements.mode.value === 'cloud';
   const mode = cloud ? provider.value : form.elements.mode.value;
   localError = false;

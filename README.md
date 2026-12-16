@@ -87,6 +87,36 @@ npm start -- "file://$(pwd)/demo.html" --provider groq --model openai/gpt-oss-12
 
 Replace the URL with a web form. Use `--wait` to sign in or navigate before the scan begins, `--form '#questionnaire'` when the page contains several forms, and `--language eng+tgl` if both Tesseract language packs are installed. Use `--endpoint http://127.0.0.1:11434` to point to an Ollama-compatible server that supports JSON schemas in `/api/generate`. Chrome runs in a fresh session. To use an existing Chromium installation, set `FORM_SIFT_CHROMIUM` to its executable path.
 
+## MCP server
+
+Run AutoQuiz as a stdio Model Context Protocol (MCP) server for AI agents such as Claude, Cursor, or other MCP clients. It exposes three tools for both the Firefox extension and Playwright CLI:
+
+- `autoquiz_status` — returns Firefox bridge pairing info (`bridgeUrl`, `token`, active tab) and CLI browser status.
+- `autoquiz_scan` — scans unanswered fields (or all Google Forms sections on Firefox with `exportAll: true`).
+- `autoquiz_fill` — fills unanswered fields from `answers` or a configured `model`/`provider` without submitting.
+
+```sh
+npm run mcp
+```
+
+Example MCP client config:
+
+```json
+{
+  "mcpServers": {
+    "autoquiz": {
+      "command": "node",
+      "args": ["/path/to/AutoQuiz/mcp.js"],
+      "env": {
+        "AUTOQUIZ_MCP_TOKEN": "choose-a-local-secret"
+      }
+    }
+  }
+}
+```
+
+To target your open Firefox tab instead of launching Playwright Chromium, open **AutoQuiz** -> **MCP**, enter the bridge URL and token printed to `stderr` (or returned by `autoquiz_status`), and click **Connect**. Pass `--no-bridge` (or `AUTOQUIZ_MCP_NO_BRIDGE=1`) to run in CLI-only mode.
+
 ## Fill with your own answers
 
 In Firefox or Zen, open **Answer key** and click **Export blank answer key**. For Google Forms, the export includes the respondent-visible question definitions for every section, including sections reached by branching. Other sites export the supported controls on the active page. The file contains question text, choices and blank answer slots. Existing responses, credentials and grading answers are excluded.

@@ -1,12 +1,17 @@
 const jobs = new Map();
 const session = browser.storage.session;
 const statusKey = tabId => `fill:${tabId}`;
+const GOOGLE_FORM_RE = /^https:\/\/docs\.google\.com\/forms\/(?:u\/\d+\/)?d\/(?:e\/)?[\w-]+\/(?:viewform|formResponse)(?:[?#]|$)/;
+const mcp = { connected: false, connecting: false, url: 'http://127.0.0.1:39481', token: '', error: null, controller: null };
 
 browser.runtime.onMessage.addListener((message, sender) => {
   if (message.type === 'continue-fill') {
     const job = jobs.get(sender.tab?.id);
     return Promise.resolve(Boolean(job?.status.running && job.token === message.token && !job.controller.signal.aborted));
   }
+  if (message.type === 'mcp-status') return Promise.resolve({ mcp: mcpState() });
+  if (message.type === 'mcp-connect') return connectMcp(message.url, message.token).then(state => ({ mcp: state }));
+  if (message.type === 'mcp-disconnect') return disconnectMcp(true).then(state => ({ mcp: state }));
   const current = jobs.get(message.tabId);
   if (message.type === 'status') return current ? Promise.resolve(current.status) : savedStatus(message.tabId);
   if (message.type === 'export-form') return exportForm(message.tabId);
@@ -72,6 +77,8 @@ async function fill({ tabId, mode, model, apiKey, autoNext, answers: suppliedAns
   saveStatus();
   // Extension API calls keep Firefox's event page active during long model requests and retries.
   const checkpoint = setInterval(saveStatus, 10_000);
+  let total = 0;
+  let filled = 0;
   try {
     const { MAX_QUESTIONS, ask, wait, validateAnswer, validateModelOptions, indexAnswers, questionKey, sectionQuestionKey, answerByLabel } =
       await import('./answers.js');
@@ -87,8 +94,6 @@ async function fill({ tabId, mode, model, apiKey, autoNext, answers: suppliedAns
     let current = autoNext ? await script(googleSection) : null;
     if (autoNext && !current?.formId) throw new Error(current?.stopped || 'Wait for the Google Form to load.');
     const visited = new Set();
-    let total = 0;
-    let filled = 0;
     while (true) {
       const token = crypto.randomUUID();
       signal.throwIfAborted();
@@ -142,17 +147,172 @@ async function fill({ tabId, mode, model, apiKey, autoNext, answers: suppliedAns
       if (visited.has(current.section)) throw new Error('This section was already visited. Review the form.');
     }
     job.message = `Filled ${filled} of ${total} detected questions. Review the form before submitting.`;
+    return { ok: true, message: job.message, filled, total };
   } catch (error) {
     job.message = signal.aborted ? 'Cancelled. Review any answers already filled.'
       : error.message === 'Ollama returned HTTP 403'
       ? `Ollama blocked this extension. Add this origin to OLLAMA_ORIGINS and restart Ollama.\n${new URL(browser.runtime.getURL('/')).origin}`
       : error.message;
+    return { ok: false, message: job.message, filled, total };
   } finally {
     clearInterval(checkpoint);
     job.running = false;
     job.cancelling = false;
     saveStatus();
   }
+}
+
+function mcpState() {
+  return { connected: mcp.connected, connecting: mcp.connecting, url: mcp.url, error: mcp.error };
+}
+
+function parseBridgeUrl(raw) {
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error('Enter a valid local MCP bridge URL (http://127.0.0.1:PORT).');
+  }
+  if (parsed.protocol !== 'http:' || parsed.hostname !== '127.0.0.1') {
+    throw new Error('MCP bridge URL must use http://127.0.0.1.');
+  }
+  return parsed.origin;
+}
+
+function mcpFetch(path, options = {}) {
+  return fetch(mcp.url + path, {
+    redirect: 'error',
+    ...options,
+    headers: { Authorization: `Bearer ${mcp.token}`, ...options.headers },
+  });
+}
+
+async function connectMcp(url, token) {
+  await disconnectMcp(true);
+  const origin = parseBridgeUrl(url);
+  const secret = token?.trim();
+  if (!secret) throw new Error('Enter the MCP bridge token.');
+  const controller = new AbortController();
+  mcp.url = origin;
+  mcp.token = secret;
+  mcp.connecting = true;
+  mcp.connected = false;
+  mcp.error = null;
+  mcp.controller = controller;
+  try {
+    const response = await mcpFetch('/ping', {
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
+    });
+    if (!response.ok) {
+      throw new Error(response.status === 401 ? 'Invalid MCP bridge token.' : `MCP bridge returned HTTP ${response.status}.`);
+    }
+    mcp.connected = true;
+    mcp.connecting = false;
+    void pollMcp(controller);
+    return mcpState();
+  } catch (error) {
+    if (mcp.controller === controller) {
+      mcp.connected = false;
+      mcp.connecting = false;
+      mcp.token = '';
+      mcp.controller = null;
+      mcp.error = error.message || 'Could not reach MCP bridge.';
+    }
+    throw error;
+  }
+}
+
+async function disconnectMcp(notify = true) {
+  const wasConnected = mcp.connected;
+  const prevUrl = mcp.url;
+  const prevToken = mcp.token;
+  mcp.controller?.abort();
+  mcp.controller = null;
+  mcp.connected = false;
+  mcp.connecting = false;
+  mcp.token = '';
+  mcp.error = null;
+  if (notify && wasConnected && prevToken) {
+    await fetch(prevUrl + '/disconnect', {
+      method: 'POST',
+      redirect: 'error',
+      headers: { Authorization: `Bearer ${prevToken}` },
+      signal: AbortSignal.timeout(2000),
+    }).catch(() => {});
+  }
+  return mcpState();
+}
+
+async function pollMcp(controller) {
+  try {
+    while (!controller.signal.aborted && mcp.controller === controller) {
+      const response = await mcpFetch('/poll', { signal: controller.signal });
+      if (response.status === 204) {
+        void session.set({ mcpAlive: Date.now() }).catch(() => {});
+        continue;
+      }
+      if (!response.ok) {
+        throw new Error(response.status === 401 ? 'MCP bridge token rejected.' : `MCP bridge returned HTTP ${response.status}.`);
+      }
+      const { id, action, params } = await response.json();
+      let payload;
+      try {
+        payload = { id, ok: true, result: await handleMcpCommand(action, params) };
+      } catch (error) {
+        payload = { id, ok: false, error: error.message || String(error) };
+      }
+      await mcpFetch('/result', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+    }
+  } catch (error) {
+    if (!controller.signal.aborted && mcp.controller === controller) {
+      mcp.connected = false;
+      mcp.connecting = false;
+      mcp.token = '';
+      mcp.controller = null;
+      mcp.error = error.message || 'MCP bridge disconnected.';
+    }
+  }
+}
+
+async function handleMcpCommand(action, params = {}) {
+  const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
+  if (!tab?.id) throw new Error('No active browser tab.');
+  if (action === 'tab-info') {
+    return { id: tab.id, title: tab.title ?? '', url: tab.url ?? '' };
+  }
+  if (action === 'scan') {
+    if (params.exportAll) {
+      const template = await exportForm(tab.id);
+      return { url: tab.url ?? '', title: tab.title ?? '', ...template };
+    }
+    const { scanFields } = await import('./fields.js');
+    const questions = await runInTab(tab.id, scanFields, [null, null, null, false, false]);
+    return { url: tab.url ?? '', title: tab.title ?? '', questions };
+  }
+  if (action === 'fill') {
+    if (jobs.get(tab.id)?.status.running) throw new Error('A fill is already in progress for this tab.');
+    const mode = params.answers !== undefined ? 'file' : (params.provider || 'ollama');
+    const autoNext = Boolean(params.autoNext) && GOOGLE_FORM_RE.test(tab.url || '');
+    const status = { running: true, message: 'Reading questions…' };
+    const controller = new AbortController();
+    jobs.set(tab.id, { status, controller });
+    const outcome = await fill({
+      tabId: tab.id,
+      mode,
+      model: params.model,
+      apiKey: params.apiKey,
+      autoNext,
+      answers: params.answers,
+    }, status, controller.signal);
+    if (!outcome.ok) throw new Error(outcome.message);
+    return { url: tab.url ?? '', message: outcome.message, filled: outcome.filled, total: outcome.total };
+  }
+  throw new Error(`Unsupported MCP action: ${action}`);
 }
 
 async function waitForSection(runInTab, googleSection, previous, pause) {

@@ -117,34 +117,72 @@ async function applyAnswer(controls, data, answer) {
   } else await field.fill(answer);
 }
 
-export async function fillForm(page, {
-  answers, model, provider, endpoint, language = 'eng', selector = 'form', apiKey,
-}) {
-  const supplied = answers === undefined ? null : indexAnswers(answers);
-  const modelOptions = supplied ? null : validateModelOptions({ model, provider, endpoint, apiKey });
+async function openFormRecords(page, selector) {
   const form = page.locator(selector).filter({ visible: true });
   const forms = await form.count();
   if (forms !== 1) throw new Error(`Found ${forms} visible forms for "${selector}". Use --form to select one.`);
   await scrollToEnd(form);
   const records = await discover(form);
-  const actions = [];
-  const skipped = [];
   try {
     const count = await records.evaluate((items) => items.length);
     if (!count) throw new Error('No supported controls found in the form');
     if (count > MAX_QUESTIONS) throw new Error(`Form exceeds the ${MAX_QUESTIONS}-question limit`);
+    return { form, records, count };
+  } catch (error) {
+    await records.dispose();
+    throw error;
+  }
+}
+
+async function readRecordPrompt(record, language, { readDomLabel = false, supplied = null } = {}) {
+  const prompt = (await record.getProperty('prompt')).asElement();
+  if (!prompt) return '';
+  if (readDomLabel || supplied) {
+    const label = await prompt.evaluate((element) => element.innerText || element.getAttribute('placeholder') || '');
+    if (readDomLabel ? label.trim() : supplied?.has(questionKey(label))) return label.trim();
+  }
+  return readPixels(prompt, language);
+}
+
+export async function scanForm(page, { selector = 'form', language = 'eng' } = {}) {
+  const { records, count } = await openFormRecords(page, selector);
+  const questions = [];
+  const skipped = [];
+  try {
     for (let index = 0; index < count; index++) {
       const record = await records.getProperty(String(index));
       const data = await record.evaluate(({ controls, prompt, ...rest }) => rest);
       if (data.filled) continue;
-      const prompt = (await record.getProperty('prompt')).asElement();
-      let question = '';
-      if (prompt) {
-        const label = supplied
-          ? await prompt.evaluate((element) => element.innerText || element.getAttribute('placeholder') || '')
-          : '';
-        question = supplied?.has(questionKey(label)) ? label : await readPixels(prompt, language);
+      const question = await readRecordPrompt(record, language, { readDomLabel: true });
+      if (!question || data.choices.some((choice) => !choice)) {
+        skipped.push(`Field ${index + 1}: missing readable question or choices`);
+        continue;
       }
+      if (question.length > 4000) throw new Error(`Question ${index + 1} exceeds the OCR text limit`);
+      questions.push({
+        question, type: data.type, choices: data.choices, multiple: data.multiple, maxLength: data.maxLength,
+      });
+    }
+    return { questions, skipped };
+  } finally {
+    await records.dispose();
+  }
+}
+
+export async function fillForm(page, {
+  answers, model, provider, endpoint, language = 'eng', selector = 'form', apiKey,
+}) {
+  const supplied = answers === undefined ? null : indexAnswers(answers);
+  const modelOptions = supplied ? null : validateModelOptions({ model, provider, endpoint, apiKey });
+  const { form, records, count } = await openFormRecords(page, selector);
+  const actions = [];
+  const skipped = [];
+  try {
+    for (let index = 0; index < count; index++) {
+      const record = await records.getProperty(String(index));
+      const data = await record.evaluate(({ controls, prompt, ...rest }) => rest);
+      if (data.filled) continue;
+      const question = await readRecordPrompt(record, language, { supplied });
       if (!question || data.choices.some((choice) => !choice)) {
         skipped.push(`Field ${index + 1}: missing readable question or choices`);
         continue;

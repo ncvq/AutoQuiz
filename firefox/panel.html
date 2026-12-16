@@ -13,6 +13,7 @@
         <label><input type="radio" name="mode" value="ollama" checked><span>Local</span></label>
         <label><input type="radio" name="mode" value="cloud"><span>Cloud</span></label>
         <label><input type="radio" name="mode" value="file"><span>Answer key</span></label>
+        <label><input type="radio" name="mode" value="mcp"><span>MCP</span></label>
       </div>
       <fieldset id="ollama">
         <label for="model">Ollama model</label>
@@ -44,6 +45,14 @@
         </div>
         <button type="button" id="chooseFile">Choose JSON file</button>
         <button type="button" id="export">Export blank answer key</button>
+      </fieldset>
+      <fieldset id="mcp" hidden disabled>
+        <label for="mcpUrl">Bridge URL</label>
+        <input id="mcpUrl" value="http://127.0.0.1:39481" spellcheck="false" required>
+        <label for="mcpToken">Token</label>
+        <input id="mcpToken" type="password" autocomplete="off" placeholder="Paste MCP bridge token" required>
+        <button type="button" id="mcpToggle">Connect</button>
+        <p id="mcpState">Disconnected. Run npm run mcp and paste the bridge token.</p>
       </fieldset>
       <label id="navigation" hidden><input type="checkbox" id="next" checked> Auto-next on Google Forms</label>
     </fieldset>

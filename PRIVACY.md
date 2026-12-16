@@ -11,6 +11,7 @@ The popup checks the active tab’s address to identify Google Forms. During a f
 - **Answer key** reads your selected JSON file in the browser. AutoQuiz sends neither the file nor its contents to a model. Matching answers are written into the form.
 - **Local** sends question text, choices and field constraints to Ollama at 127.0.0.1 on port 11434 with your chosen model name. For on-device processing, choose a downloaded model and check your Ollama configuration. AutoQuiz does not control whether your Ollama installation uses remote services.
 - **Cloud** sends the question text, choices, field constraints, selected model ID and API key over HTTPS to the selected service. The service sees your network address. OpenRouter also forwards the model request to a model provider. AutoQuiz requests `store=false` for Groq and OpenAI. Processing and retention depend on the service. Questions and options may contain sensitive information. Use Cloud only for content you are permitted to share.
+- **MCP** connects over HTTP on `127.0.0.1` to your local AutoQuiz MCP server when you click **Connect**, authenticating with the bearer token you enter. While connected, that local MCP client can read active-tab form questions and write answers into the form. The token stays in memory until you disconnect or the browser restarts.
 
 | Selected service | API host |
 | --- | --- |
