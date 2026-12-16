@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { MAX_QUESTIONS, validateModelOptions, ask, validateAnswer, questionKey, indexAnswers, answerByLabel } from './firefox/answers.js';
+import { MAX_QUESTIONS, validateModelOptions, ask, validateAnswer, questionKey, indexAnswers, answerByLabel } from '../extension/answers.js';
 
 export { validateModelOptions };
 

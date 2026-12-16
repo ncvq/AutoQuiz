@@ -1,5 +1,6 @@
 import { indexAnswers } from './answers.js';
 
+const browser = globalThis.browser ?? globalThis.chrome;
 const input = document.querySelector('#fileInput');
 const close = document.querySelector('#close');
 const status = document.querySelector('[role=status]');
@@ -19,7 +20,7 @@ input.addEventListener('change', async () => {
   try {
     const answers = JSON.parse((await file.text()).replace(/^\uFEFF/, ''));
     indexAnswers(answers);
-    await browser.storage.local.set({ answerFile: { name: file.name, answers }, answerMode: 'file' });
+    await browser.storage.local.set({ answerFile: { name: file.name, answers }, answerMode: 'file', keySource: 'json', webAssistant: null });
     await closeTab();
   } catch (error) {
     showError(error);

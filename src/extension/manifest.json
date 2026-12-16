@@ -1,9 +1,10 @@
 {
   "manifest_version": 3,
   "name": "AutoQuiz",
-  "version": "1.3.0",
-  "description": "Fill the current form using an answer key, Ollama, a cloud model or a local MCP assistant.",
+  "version": "1.7.0",
+  "description": "Fill the current form using web chat replies, an answer key, Ollama, a cloud model or local MCP.",
   "browser_specific_settings": {
+    "gecko_android": { "strict_min_version": "142.0" },
     "gecko": {
       "id": "{44cdf3a3-d75e-4971-9eb4-2606b38c4273}",
       "strict_min_version": "140.0",
@@ -20,6 +21,7 @@
   },
   "permissions": [
     "activeTab",
+    "clipboardWrite",
     "scripting",
     "storage"
   ],
@@ -41,6 +43,8 @@
     }
   },
   "background": {
+    "type": "module",
+    "service_worker": "background.js",
     "scripts": [
       "background.js"
     ]

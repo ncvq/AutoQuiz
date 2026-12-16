@@ -39,8 +39,37 @@ form > fieldset { margin-bottom: 12px; }
 [role=status] { white-space: pre-line; margin-top: 10px; }
 [role=status]::before { content: '> '; font: bold 14px ui-monospace, monospace; color: #086b63; }
 #pair:not([hidden]), #review:not([hidden]) { display: grid; grid-column: 1 / -1; gap: 8px; }
-summary { cursor: pointer; color: #086b63; font-weight: 600; }
-#reviewItems { max-height: 155px; overflow: auto; padding-left: 26px; margin: 0; overflow-wrap: anywhere; }
-#reviewItems strong { display: block; white-space: pre-wrap; margin-bottom: 8px; }
-#approve, #mcpToggle { background: #086b63; color: white; }
-#approve:hover, #mcpToggle:hover { background: #064e47; }
+summary { cursor: pointer; color: #000; font-weight: 600; }
+#reviewItems, #webItems { max-height: 155px; overflow: auto; padding-left: 26px; margin: 0; overflow-wrap: anywhere; }
+#reviewItems strong, #webItems strong { display: block; white-space: pre-wrap; margin-bottom: 8px; }
+#web textarea { resize: vertical; font: inherit; padding: 8px; border: 1px solid #90969c; border-radius: 4px; }
+#webItems { max-height: 265px; }
+#mcp > div, #pair, #codexGuide, #desktopGuide, #webSteps, #webReview { grid-column: 1 / -1; min-width: 0; }
+#mcp div:not([hidden], .file-actions, .command, .chat-actions), #pair details[open] { display: grid; gap: 8px; }
+#mcp strong, #web strong { font-size: 14px; }
+#web textarea { width: 100%; min-width: 0; }
+#manualPrompt, .command { background: #f6f7f8; }
+.command, .chat-actions { display: flex; gap: 8px; }
+.command { min-width: 0; border-radius: 4px; align-items: center; justify-content: space-between; padding: 4px 4px 4px 10px; }
+.chat-actions button { flex: 1; }
+button.primary:enabled { background: black; border-color: black; color: white; }
+button.primary:enabled:hover { background: #292f34; }
+#mcpState:empty { display: none; }
+#mcp #pair, #mcp #codexGuide, #mcp #desktopGuide { gap: 6px; }
+#otherFolder[open] { display: grid; }
+#setupCommand { min-width: 0; overflow-wrap: anywhere; font-size: 12px; }
+#launchCommand, #connectorUrl { min-width: 0; white-space: nowrap; overflow-x: auto; font-size: 12px; }
+
+#jsonKey:not([hidden]), #web:not([hidden]), #webSteps:not([hidden]), #webReview:not([hidden]) { display: grid; grid-column: 1 / -1; gap: 8px; min-width: 0; }
+
+@media (max-width: 431px) {
+  body { width: 100%; }
+  main { padding: 12px; }
+  .modes { display: grid; grid-template-columns: 1fr 1fr; }
+  .modes label:nth-child(3) { border-left: 0; }
+  .modes label:nth-child(n+3) { border-top: 1px solid; }
+  fieldset fieldset:not([hidden]) { grid-template-columns: minmax(0, 1fr); }
+  .preset-actions, .chat-actions, .file-actions, .fill-actions { flex-wrap: wrap; }
+  button { white-space: normal; }
+  #fileInput { max-width: 100%; }
+}

@@ -2,13 +2,15 @@
 
 ## Summary
 
-Fill unanswered form fields with a JSON answer key, a local Ollama model or a cloud provider. Review the results in your current tab and decide when to submit.
+Fill unanswered fields with a JSON file, a chat reply, Ollama, a cloud model or a connected assistant. Review your answers and submit the form yourself.
 
 ## Description
 
 Test a form you built, reuse answers for recurring questionnaires or work through a practice form. Open AutoQuiz from the Firefox toolbar, choose an answer source and click Fill unanswered fields. You can close the popup while it works and reopen it to check progress or cancel.
 
 • Answer key works without an account or model. Select a JSON file that pairs each question with its answer. For multiple selections, use an array of option labels.
+• For web chat, copy a prompt from Answer key and paste it into your preferred chat. Paste the reply back into AutoQuiz and review it before applying.
+• MCP connects a companion to an assistant. Share the current tab for per-section review or allow automatic filling of Google Forms links while connected. Choose Stop sharing to end access.
 • Local uses Ollama on your computer. Install Ollama and a model such as qwen2.5:3b separately.
 • Cloud supports Groq, Google Gemini, OpenAI, Anthropic (Claude), OpenRouter and DeepSeek. The service you choose receives your API key, question text, choices and field constraints. OpenRouter forwards requests to a model provider. Provider limits and charges may apply. Saved presets are stored unencrypted in your browser profile.
 
@@ -24,8 +26,8 @@ Use AutoQuiz only where automation is allowed. It can miss embedded forms, unlab
 - Homepage — https://github.com/ncvq/autoquiz
 - Support — https://github.com/ncvq/autoquiz/issues
 - Suggested tags — forms, autofill, productivity, ollama
-- Icon — firefox/icon.png
-- Privacy policy — paste the contents of PRIVACY.md into the policy field
+- Icon — src/extension/icon.png
+- Privacy policy — paste the contents of docs/PRIVACY.md into the policy field
 
 ## Screenshot captions in upload order
 
@@ -35,4 +37,4 @@ Use AutoQuiz only where automation is allowed. It can miss embedded forms, unlab
 
 ## Release notes
 
-Added a Cancel button for active fills and a blank JSON export under Answer key. Google Forms exports include all sections and omit existing responses.
+AutoQuiz 1.7.0 includes a shared browser extension ZIP, a web chat workflow under Answer key and local and experimental web MCP connections.

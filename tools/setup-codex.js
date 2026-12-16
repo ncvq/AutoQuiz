@@ -1,3 +1,4 @@
+import { showPairingCode } from './pairing.js';
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -15,11 +16,11 @@ try {
 }
 const code = (await readFile(key, 'utf8')).trim();
 if (!code) throw new Error('Empty AutoQuiz pairing file.');
-const server = fileURLToPath(new URL('./mcp.js', import.meta.url));
+const server = fileURLToPath(new URL('../mcp.js', import.meta.url));
 try {
   execFileSync('codex', ['mcp', 'add', 'autoquiz', '--', process.execPath, server, '--pair-file', key, '--bridge-port', '39481'], { stdio: 'inherit' });
-  console.log('Restart Codex, then open the form and choose AutoQuiz → MCP → Share this form.');
-  console.log('Paste this private code only into AutoQuiz. Keep it out of chat.\n' + code);
+  console.log('Restart Codex, then choose AutoQuiz → MCP → Codex → Connect for automatic filling.');
+  showPairingCode(code);
 } catch {
   console.error('Could not register AutoQuiz. Install the Codex CLI and check that codex mcp list works.');
   process.exitCode = 1;

@@ -1,6 +1,8 @@
 node_modules/
 *.zip
-!AutoQuiz-1.2.6.zip
+*.mcpb
+!/releases/AutoQuiz-[0-9]*.zip
+!/releases/AutoQuiz-[0-9]*.mcpb
 design-drafts/
 AGENTS.md
 .env
@@ -10,3 +12,4 @@ AGENTS.md
 .codex/
 .rederive/
 graphify-out/
+/src/extension/AutoQuiz-Setup-*.cjs

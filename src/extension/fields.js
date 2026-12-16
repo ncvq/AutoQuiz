@@ -226,7 +226,7 @@ export function scanFields(token, expectedPage, pending, cancellable = false, ex
   async function apply(answers) {
     let filled = 0;
     for (const [index, answer] of answers) {
-      if (cancellable && !await browser.runtime.sendMessage({ type: 'continue-fill', token })) break;
+      if (cancellable && !await (globalThis.browser ?? globalThis.chrome).runtime.sendMessage({ type: 'continue-fill', token })) break;
       const { controls, options, choice, choiceLabel, customDropdown, data, initialValue, temporal } = entries[index];
       const field = controls[0];
       if (location.href !== scannedUrl) break;

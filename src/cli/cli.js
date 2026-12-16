@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline/promises';
 import { chromium } from 'playwright';
 import { fillForm, validateModelOptions } from './form-sift.js';
-import { CLOUD_PROVIDERS } from './firefox/answers.js';
+import { CLOUD_PROVIDERS } from '../extension/answers.js';
 
 async function main() {
   const { values, positionals } = parseArgs({

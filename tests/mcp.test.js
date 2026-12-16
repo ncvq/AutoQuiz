@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { PassThrough } from 'node:stream';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
-import { createBridge, createCliDriver, createMcpServer } from './mcp.js';
+import { createBridge, createCliDriver, createMcpServer } from '../mcp.js';
 
 function connectMcpTestClient(options = {}) {
   const input = new PassThrough();
@@ -76,7 +76,7 @@ test('MCP JSON-RPC protocol handles initialize, notifications, tools/list, and e
   assert.equal((await parseError).error.code, -32700);
 });
 
-test('Bridge enforces bearer token, moz-extension origin, and POST size limits', async (t) => {
+test('Bridge enforces bearer token, extension origins, and POST size limits', async (t) => {
   const bridge = await createBridge({ port: 0, explicitPort: true, token: 'bridge-secret' });
   t.after(() => bridge.close());
 
@@ -98,6 +98,17 @@ test('Bridge enforces bearer token, moz-extension origin, and POST size limits',
   });
   assert.equal(ok.status, 200);
   assert.deepEqual(await ok.json(), { ok: true, name: 'autoquiz-mcp' });
+
+  const safari = 'safari-web-extension://12345678-abcd-4321-9876-0123456789ab';
+  for (const [origin, status] of [
+    ['chrome-extension://' + 'a'.repeat(32), 200],
+    ['chrome-extension://evil.example', 403],
+    [safari, 200],
+    [safari + '.example', 403],
+  ]) {
+    const response = await fetch(`${bridge.url}/ping`, { headers: { Authorization: 'Bearer bridge-secret', Origin: origin } });
+    assert.equal(response.status, status);
+  }
 
   const tooBig = await fetch(`${bridge.url}/result`, {
     method: 'POST',
@@ -177,7 +188,7 @@ test('Firefox background bridge connects, scans, fills without submitting, and d
     },
   };
 
-  await import(`./firefox/background.js?${encodeURIComponent(t.name)}`);
+  await import(`../src/extension/background.js?${encodeURIComponent(t.name)}`);
   const connected = await listener({ type: 'mcp-connect', tabId: tab.id, autoNext: true, url: bridge.url, token: bridge.token });
   assert.equal(connected.mcp.connected, true);
 
@@ -244,6 +255,40 @@ test('Firefox background bridge connects, scans, fills without submitting, and d
   const disconnected = await listener({ type: 'mcp-disconnect' });
   assert.equal(disconnected.mcp.connected, false);
 
+  await listener({ type: 'mcp-connect', links: true, url: bridge.url, token: bridge.token });
+  const call = async (name, args) => (await client.request('tools/call', { name, arguments: args })).result;
+  let opened = 0;
+  browser.tabs.create = async ({ url }) => {
+    assert.equal(url, original);
+    opened++;
+    tab.status = 'complete';
+    return tab;
+  };
+  const invalid = await call('autoquiz_scan', { target: 'firefox', url: 'https://docs.google.com/forms/d/e/demo-form/edit' });
+  assert.equal(invalid.isError, true);
+  assert.equal(opened, 0);
+  const scanned = JSON.parse((await call('autoquiz_scan', { url: original })).content[0].text);
+  assert.equal(opened, 1);
+  assert.ok(scanned.scanId);
+  assert.equal(scanned.questions.length, 2);
+  const answers = { version: 1, questions: scanned.questions };
+  answers.questions[0].answer = 'Paris';
+  delete filledValues['Capital of France?'];
+  const stale = await call('autoquiz_fill', { scanId: 'stale', answers });
+  assert.equal(stale.isError, true);
+  assert.deepEqual(filledValues, {});
+  const args = { scanId: scanned.scanId, answers };
+  const automatic = await call('autoquiz_fill', args);
+  const completed = JSON.parse(automatic.content[0].text);
+  assert.equal(completed.pending, false);
+  assert.equal(completed.submitted, false);
+  assert.equal(completed.filled, 1);
+  assert.equal((await result()).filled, 1);
+  assert.equal(filledValues['Capital of France?'], 'Paris');
+  assert.equal((await call('autoquiz_fill', args)).isError, true);
+  assert.equal((await listener({ type: 'mcp-status' })).mcp.review, undefined);
+  await listener({ type: 'mcp-disconnect' });
+
   const afterDisconnect = await client.request('tools/call', { name: 'autoquiz_scan', arguments: {} });
   assert.equal(afterDisconnect.result.isError, true);
   assert.doesNotMatch(afterDisconnect.result.content[0].text, new RegExp(bridge.token));
@@ -307,4 +352,14 @@ test('timed out bridge requests are never delivered to a later poll', async t =>
   assert.equal(command.action, 'scan');
   await fetch(bridge.url + '/result', { method: 'POST', headers, body: JSON.stringify({ id: command.id, ok: true }) });
   await next;
+});
+
+test('the desktop companion does not dispatch separate CLI requests', async t => {
+  const client = connectMcpTestClient({ firefoxOnly: true });
+  t.after(() => client.close());
+  for (const args of [{ target: 'cli' }, { url: 'https://example.test/' }]) {
+    const response = await client.request('tools/call', { name: 'autoquiz_scan', arguments: args });
+    assert.equal(response.result.isError, true);
+    assert.match(response.result.content[0].text, /shared from the browser extension/);
+  }
 });

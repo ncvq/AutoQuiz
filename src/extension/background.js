@@ -1,27 +1,55 @@
+import { MAX_QUESTIONS, ask, wait, validateAnswer, validateModelOptions, indexAnswers, questionKey, sectionQuestionKey, answerByLabel } from './answers.js';
+import { scanFields, applyFields, googleSection, exportGoogleForm } from './fields.js';
+
+const browser = globalThis.browser ?? globalThis.chrome;
 const jobs = new Map();
 const session = browser.storage.session;
 const statusKey = tabId => `fill:${tabId}`;
 const GOOGLE_FORM_RE = /^https:\/\/docs\.google\.com\/forms\/(?:u\/\d+\/)?d\/(?:e\/)?[\w-]+\/(?:viewform|formResponse)(?:[?#]|$)/;
 const mcp = { connected: false, connecting: false, url: 'http://127.0.0.1:39481', token: '', error: null, controller: null };
 
-browser.runtime.onMessage.addListener((message, sender) => {
+// Chromium builds without Promise listener support need an explicit response channel.
+if (globalThis.location?.protocol === 'chrome-extension:') {
+  browser.runtime.onMessage.addListener((message, sender, respond) => {
+    handleMessage(message, sender).then(respond, error => respond({ autoQuizError: error.message }));
+    return true;
+  });
+} else {
+  browser.runtime.onMessage.addListener(handleMessage);
+}
+
+async function handleMessage(message, sender) {
   if (message.type === 'continue-fill') {
     const job = jobs.get(sender.tab?.id);
-    return Promise.resolve(Boolean(job?.status.running && job.token === message.token && !job.controller.signal.aborted));
+    return Boolean(job?.status.running && job.token === message.token && !job.controller.signal.aborted);
   }
   if (message.type === 'mcp-review') {
     const pending = mcp.review;
     if (!pending || message.tabId !== mcp.tab?.id || message.id !== pending.id) {
-      return Promise.reject(new Error('This review has expired.'));
+      throw new Error('This review has expired.');
     }
     pending.finish(message.approve === true);
-    return Promise.resolve();
+    return;
   }
-  if (message.type === 'mcp-status') return Promise.resolve({ mcp: mcpState() });
+  if (message.type === 'mcp-status') {
+    if (mcp.connected && mcp.web) {
+      const controller = mcp.controller;
+      return mcpFetch('/web-status', { signal: controller.signal }).then(async response => {
+        if (!response.ok) throw Error('Web companion unavailable.');
+        const web = await response.json();
+        if (controller === mcp.controller) mcp.web = web;
+        return { mcp: mcpState() };
+      });
+    }
+    return { mcp: mcpState() };
+  }
   if (message.type === 'mcp-connect') return connectMcp(message).then(state => ({ mcp: state }));
   if (message.type === 'mcp-disconnect') return disconnectMcp(true).then(state => ({ mcp: state }));
   const current = jobs.get(message.tabId);
-  if (message.type === 'status') return current ? Promise.resolve(current.status) : savedStatus(message.tabId);
+  if (message.type === 'status') return current?.status ?? savedStatus(message.tabId);
+  if (message.type === 'web-scan') {
+    return runInTab(message.tabId, scanFields, [null, null, null, false, false, message.url]);
+  }
   if (message.type === 'export-form') return exportForm(message.tabId);
   if (message.type === 'cancel') {
     if (current?.status.running) {
@@ -29,17 +57,21 @@ browser.runtime.onMessage.addListener((message, sender) => {
       current.status.message = 'Cancelling…';
       current.controller.abort();
     }
-    return Promise.resolve(current?.status ?? null);
+    return current?.status ?? null;
   }
   if (message.type !== 'start') return undefined;
-  if (current?.status.running) return Promise.resolve({ error: 'A fill is already in progress for this tab.' });
+  if (current?.status.running) return { error: 'A fill is already in progress for this tab.' };
 
   const status = { running: true, message: 'Reading questions…' };
   const controller = new AbortController();
   jobs.set(message.tabId, { status, controller });
-  void fill(message, status, controller.signal);
-  return Promise.resolve(status);
-});
+  if (message.mode === 'web') {
+    void applyWebReply(message, status, controller.signal);
+  } else {
+    void fill(message, status, controller.signal);
+  }
+  return status;
+}
 
 async function savedStatus(tabId) {
   const key = statusKey(tabId);
@@ -50,7 +82,6 @@ async function savedStatus(tabId) {
 async function exportForm(tabId, sharedUrl = null) {
   const tab = await browser.tabs.get(tabId);
   const google = /^https:\/\/docs\.google\.com\/forms\//.test(tab.url);
-  const { scanFields, exportGoogleForm } = await import('./fields.js');
   const result = await runInTab(tabId, google ? exportGoogleForm : scanFields, google ? [sharedUrl] : [null, null, null, false, true, sharedUrl]);
   const template = google ? result : {
     version: 1,
@@ -74,29 +105,29 @@ async function runInTab(tabId, func, args) {
 
 browser.tabs.onRemoved.addListener(tabId => {
   jobs.get(tabId)?.controller.abort();
-  if (mcp.tab?.id === tabId) void disconnectMcp();
+  if (mcp.tab?.id === tabId) {
+    if (mcp.links) mcp.tab = null;
+    else void disconnectMcp();
+  }
   jobs.delete(tabId);
   void session.remove(statusKey(tabId)).catch(console.error);
 });
 
-async function fill({ tabId, mode, model, apiKey, autoNext, answers: suppliedAnswers, review }, job, signal) {
+async function fill({ tabId, mode, model, apiKey, autoNext, answers: suppliedAnswers, review, automatic }, job, signal) {
   const saveStatus = () => {
     if (jobs.get(tabId)?.status === job) void session.set({ [statusKey(tabId)]: job }).catch(console.error);
   };
   saveStatus();
-  // Extension API calls keep Firefox's event page active during long model requests and retries.
+  // Extension API calls keep the background context active during long model requests and retries.
   const checkpoint = setInterval(saveStatus, 10_000);
   let total = 0;
   let filled = 0;
   try {
-    const { MAX_QUESTIONS, ask, wait, validateAnswer, validateModelOptions, indexAnswers, questionKey, sectionQuestionKey, answerByLabel } =
-      await import('./answers.js');
-    const { scanFields, applyFields, googleSection } = await import('./fields.js');
     const supplied = mode === 'file' ? indexAnswers(suppliedAnswers, { matchSection: true }) : null;
     const config = supplied ? null : validateModelOptions({ provider: mode, model, apiKey });
     const script = async (func, ...args) => {
       signal.throwIfAborted();
-      if (review) {
+      if (review || automatic) {
         const tab = await sharedTab();
         if (func === scanFields) args.push(false, tab.url);
         if (func === googleSection && !args.length) args.push(tab.url.match(/\/([\w-]+)\/(?:viewform|formResponse)/)[1]);
@@ -154,7 +185,7 @@ async function fill({ tabId, mode, model, apiKey, autoNext, answers: suppliedAns
         signal.throwIfAborted();
       }
       job.message = `${prefix}Applying answers…`;
-      filled += (current || review)
+      filled += (current || review || automatic)
         ? await script(scanFields, token, current, { questions, answers }, true)
         : await script(applyFields, token, answers);
       if (!autoNext) break;
@@ -174,7 +205,7 @@ async function fill({ tabId, mode, model, apiKey, autoNext, answers: suppliedAns
   } catch (error) {
     job.message = signal.aborted ? 'Cancelled. Review any answers already filled.'
       : error.message === 'Ollama returned HTTP 403'
-      ? `Ollama blocked this extension. Add this origin to OLLAMA_ORIGINS and restart Ollama.\n${new URL(browser.runtime.getURL('/')).origin}`
+      ? `Ollama blocked this extension. Add this origin to OLLAMA_ORIGINS and restart Ollama.\n${browser.runtime.getURL('/').replace(/\/$/, '')}`
       : error.message;
     return { ok: false, message: job.message, filled, total };
   } finally {
@@ -188,7 +219,7 @@ async function fill({ tabId, mode, model, apiKey, autoNext, answers: suppliedAns
 function mcpState() {
   return {
     connected: mcp.connected, connecting: mcp.connecting, url: mcp.url, error: mcp.error,
-    tabId: mcp.tab?.id, title: mcp.tab?.title, autoNext: mcp.autoNext,
+    web: mcp.web, links: mcp.links, tabId: mcp.tab?.id, title: mcp.tab?.title, autoNext: mcp.autoNext,
     review: mcp.review?.data,
   };
 }
@@ -214,10 +245,13 @@ function mcpFetch(path, options = {}) {
   });
 }
 
-async function connectMcp({ url, token, tabId, autoNext }) {
+async function connectMcp({ url, token, tabId, autoNext, links = false, webProvider }) {
   await disconnectMcp(true);
-  const tab = await browser.tabs.get(tabId);
-  if (!tab.url || !/^https?:/.test(tab.url)) throw new Error('Open a web form before sharing.');
+  if (webProvider && (!['claude', 'chatgpt'].includes(webProvider) || !links || !/^http:\/\/127\.0\.0\.1:\d+$/.test(url))) {
+    throw Error('Web connections require the web companion and link mode.');
+  }
+  const tab = links ? null : await browser.tabs.get(tabId);
+  if (!links && (!tab.url || !/^https?:/.test(tab.url))) throw new Error('Open a web form before sharing.');
   const origin = parseBridgeUrl(url);
   const secret = token?.trim();
   if (!secret) throw new Error('Enter the MCP bridge token.');
@@ -236,8 +270,16 @@ async function connectMcp({ url, token, tabId, autoNext }) {
       throw new Error(response.status === 401 ? 'Pairing code did not match. Check the code from your local setup.' : `MCP bridge returned HTTP ${response.status}.`);
     }
     controller.signal.throwIfAborted();
-    mcp.tab = { id: tabId, title: tab.title, url: tab.url };
-    mcp.autoNext = Boolean(autoNext && GOOGLE_FORM_RE.test(tab.url));
+    if (webProvider) {
+      const started = await mcpFetch('/start/' + webProvider, { method: 'POST', signal: controller.signal });
+      if (!started.ok) throw Error('Start the AutoQuiz web companion first.');
+      const web = await started.json();
+      controller.signal.throwIfAborted();
+      mcp.web = web;
+    }
+    mcp.links = links;
+    mcp.tab = links ? null : { id: tabId, title: tab.title, url: tab.url };
+    mcp.autoNext = links || Boolean(autoNext && GOOGLE_FORM_RE.test(tab.url));
     mcp.connected = true;
     mcp.connecting = false;
     void pollMcp(controller);
@@ -262,6 +304,8 @@ async function disconnectMcp(notify = true) {
   mcp.controller?.abort();
   mcp.job?.controller.abort();
   mcp.job = null;
+  mcp.web = null;
+  mcp.links = false;
   mcp.tab = null;
   mcp.controller = null;
   mcp.connected = false;
@@ -315,7 +359,52 @@ async function pollMcp(controller) {
   }
 }
 
+async function scanLink(url) {
+  if (mcp.job?.status.running) throw new Error('A fill is running. Check autoquiz_status.');
+  const short = /^https:\/\/forms\.gle\/[\w-]+(?:[?#].*)?$/.test(url);
+  if (typeof url !== 'string' || !(short || (GOOGLE_FORM_RE.test(url) && new URL(url).pathname.endsWith('/viewform')))) {
+    throw new Error('Pass a Google Forms respondent link from the user.');
+  }
+  const { signal } = mcp.controller;
+  mcp.tab = null;
+  mcp.job = null;
+  const opened = await browser.tabs.create({ url, active: true });
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline) {
+    signal.throwIfAborted();
+    const tab = await browser.tabs.get(opened.id);
+    if (tab.status === 'complete' && GOOGLE_FORM_RE.test(tab.url) && new URL(tab.url).pathname.endsWith('/viewform')) {
+      const template = await exportForm(tab.id, tab.url);
+      signal.throwIfAborted();
+      const scanId = crypto.randomUUID();
+      mcp.tab = { id: tab.id, title: tab.title, url: tab.url, requested: url, scanId, template };
+      return { scanId, url: tab.url, ...template };
+    }
+    await wait(250, signal);
+  }
+  throw new Error('Could not open a respondent form. Check sign-in and access, then scan again.');
+}
+
 async function handleMcpCommand(action, params = {}) {
+  if (mcp.links) {
+    if (action === 'scan') return scanLink(params.url);
+    if (action === 'tab-info' && !mcp.tab) return { readyForLinks: true };
+    if (action === 'fill') {
+      if (!mcp.tab?.scanId || params.scanId !== mcp.tab.scanId || params.answers === undefined) {
+        throw new Error('Scan the Google Forms link first, then supply its scanId and answers.');
+      }
+      if (params.url !== undefined && ![mcp.tab.requested, mcp.tab.url].includes(params.url)) {
+        throw new Error('This URL does not match the scanned form.');
+      }
+      const target = await sharedTab();
+      const template = await exportForm(target.id, target.url);
+      if (target.url !== mcp.tab?.url || JSON.stringify(template) !== JSON.stringify(mcp.tab.template)) {
+        throw new Error('The scanned form changed. Scan the link again.');
+      }
+    }
+  } else if (params.url !== undefined || params.scanId !== undefined) {
+    throw new Error('Select Google Forms links in AutoQuiz and connect, or omit the URL for the shared tab.');
+  }
   const tab = await sharedTab();
   if (action === 'tab-info') {
     return { id: tab.id, title: tab.title, url: tab.url, status: mcp.job?.status };
@@ -325,16 +414,20 @@ async function handleMcpCommand(action, params = {}) {
       const template = await exportForm(tab.id, tab.url);
       return { url: tab.url ?? '', title: tab.title ?? '', ...template };
     }
-    const { scanFields } = await import('./fields.js');
     const questions = await runInTab(tab.id, scanFields, [null, null, null, false, false, tab.url]);
     return { url: tab.url ?? '', title: tab.title ?? '', questions };
   }
   if (action === 'fill') {
     if (jobs.get(tab.id)?.status.running) throw new Error('A fill is already in progress for this tab.');
     const mode = params.answers !== undefined ? 'file' : (params.provider || 'ollama');
-    const autoNext = Boolean(params.autoNext && mcp.autoNext);
+    const automatic = mcp.links;
+    if (automatic) {
+      delete mcp.tab.scanId;
+      delete mcp.tab.template;
+    }
+    const autoNext = mcp.autoNext && (params.autoNext ?? automatic);
     if (params.autoNext && !autoNext) throw new Error('Auto-next was not authorized when sharing this form.');
-    const status = { running: true, message: 'Reading questions…' };
+    const status = { running: true, message: 'Reading questions…', scanId: params.scanId };
     const controller = new AbortController();
     const job = { status, controller };
     jobs.set(tab.id, job);
@@ -347,7 +440,7 @@ async function handleMcpCommand(action, params = {}) {
         clearTimeout(timer);
         signal.removeEventListener('abort', cancel);
         mcp.review = null;
-        void browser.action?.setBadgeText({ text: '' });
+        void browser.action?.setBadgeText?.({ text: '' });
         if (approved) resolve();
         else reject(new Error('Review declined or expired. No further answers applied.'));
       }
@@ -355,7 +448,7 @@ async function handleMcpCommand(action, params = {}) {
       const timer = setTimeout(cancel, 300_000);
       signal.addEventListener('abort', cancel, { once: true });
       mcp.review = { id, finish, data: { id, items, advance, provider } };
-      void browser.action?.setBadgeText({ text: '!' });
+      void browser.action?.setBadgeText?.({ text: '!' });
     });
     async function start() {
       if (mode !== 'file') {
@@ -364,11 +457,12 @@ async function handleMcpCommand(action, params = {}) {
       }
       const outcome = await fill({
         tabId: tab.id, mode, model: params.model, apiKey: params.apiKey,
-        autoNext, answers: params.answers, review,
+        autoNext, answers: params.answers, automatic, review: automatic ? undefined : review,
       }, status, signal);
       Object.assign(status, outcome);
     }
     void start().catch(error => Object.assign(status, { running: false, ok: false, message: error.message }));
+    if (automatic) return { pending: true, message: 'Filling automatically. Poll autoquiz_status for the final result.' };
     return { pending: true, message: 'Review in AutoQuiz on the shared tab. Check autoquiz_status for the final result.' };
   }
   throw new Error(`Unsupported MCP action: ${action}`);
@@ -402,4 +496,20 @@ async function sharedTab() {
     throw new Error('The shared form changed. Disconnect and share the new form.');
   }
   return tab;
+}
+
+async function applyWebReply({ tabId, url, questions, answers }, status, signal) {
+  const token = crypto.randomUUID();
+  jobs.get(tabId).token = token;
+  try {
+    signal.throwIfAborted();
+    const filled = await runInTab(tabId, scanFields, [token, null, { questions, answers }, true, false, url]);
+    signal.throwIfAborted();
+    status.message = `Filled ${filled} of ${questions.length} questions. Review the page before continuing.`;
+  } catch (error) {
+    status.message = signal.aborted ? 'Cancelled. Review any answers already filled.' : error.message;
+  } finally {
+    status.running = status.cancelling = false;
+    if (jobs.get(tabId)?.status === status) await session.set({ [statusKey(tabId)]: status }).catch(console.error);
+  }
 }

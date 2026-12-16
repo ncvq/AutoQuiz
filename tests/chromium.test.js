@@ -1,0 +1,47 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { chromium } from 'playwright';
+import manifest from '../src/extension/manifest.json' with { type: 'json' };
+
+test('Chromium extension imports an answer key and fills the active tab', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'autoquiz-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  execFileSync('unzip', ['-q', `releases/AutoQuiz-${manifest.version}.zip`, '-d', dir]);
+  const context = await chromium.launchPersistentContext('', {
+    channel: 'chromium',
+    args: [`--disable-extensions-except=${dir}`, '--enable-unsafe-extension-debugging', `--load-extension=${dir}`],
+  });
+  t.after(() => context.close());
+  context.setDefaultTimeout(5000);
+  const debug = await context.browser().newBrowserCDPSession();
+  const worker = context.serviceWorkers()[0] ?? await context.waitForEvent('serviceworker');
+  const id = new URL(worker.url()).hostname;
+  const page = context.pages()[0];
+  await page.route('https://demo.test/', route => route.fulfill({ path: 'examples/demo.html' }));
+  await page.goto('https://demo.test/');
+  const { targetInfos } = await debug.send('Target.getTargets', { filter: [{ type: 'tab' }] });
+  // Trigger the real activeTab grant, then drive the same panel in an inactive tab.
+  async function openPopup() {
+    await debug.send('Extensions.triggerAction', { id, targetId: targetInfos[0].targetId });
+    const popup = context.waitForEvent('page');
+    await worker.evaluate(() => chrome.tabs.create({ url: 'panel.html', active: false }));
+    return popup;
+  }
+  const panel = await openPopup();
+  await panel.getByText('Answer key', { exact: true }).click();
+  const picker = context.waitForEvent('page');
+  await panel.locator('#chooseFile').click();
+  const tab = await picker;
+  await tab.locator('#fileInput').setInputFiles('examples/demo.answers.json');
+  if (!tab.isClosed()) await tab.waitForEvent('close');
+  await panel.close();
+  const reopened = await openPopup();
+  await reopened.locator('[type=submit]').click();
+  await page.waitForFunction(() => document.querySelector('#files').value === 'png');
+  assert.match(await page.locator('#hashing').inputValue(), /digest/);
+  assert.deepEqual(await page.locator(':checked').evaluateAll(items => items.map(i => i.value)), ['https', 'python', 'rust', 'png']);
+});

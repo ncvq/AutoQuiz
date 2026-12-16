@@ -1,0 +1,26 @@
+{
+  "manifest_version": "0.3",
+  "name": "autoquiz",
+  "display_name": "AutoQuiz",
+  "version": "1.7.0",
+  "description": "Open and fill Google Forms links in your browser, or review answers on a shared tab.",
+  "author": { "name": "AutoQuiz contributors" },
+  "server": {
+    "type": "node",
+    "entry_point": "mcp.js",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/mcp.js", "--firefox-only", "--bridge-port", "39481"],
+      "env": { "AUTOQUIZ_MCP_TOKEN": "${user_config.pairing_code}" }
+    }
+  },
+  "user_config": {
+    "pairing_code": {
+      "type": "string",
+      "title": "Private pairing code",
+      "description": "In the AutoQuiz popup, choose MCP, then Claude Desktop and Copy new pairing code. Paste it here and into the extension. Never paste this code in chat.",
+      "required": true,
+      "sensitive": true
+    }
+  }
+}

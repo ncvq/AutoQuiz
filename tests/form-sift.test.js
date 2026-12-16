@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import test from 'node:test';
 import { chromium } from 'playwright';
-import { fillForm } from './form-sift.js';
+import { fillForm } from '../src/cli/form-sift.js';
 
 test('scrolls to late-loaded questions, reads pixels, and fills the correct controls', async (t) => {
   const requests = [];
@@ -169,7 +169,7 @@ test('fills supplied answers by question and option label without requesting a m
 });
 
 test('extension fills hosted groups, preserves edits and rejects stale scans', async (t) => {
-  const { scanFields, applyFields } = await import('./firefox/fields.js');
+  const { scanFields, applyFields } = await import('../src/extension/fields.js');
   const browser = await chromium.launch({ executablePath: process.env.FORM_SIFT_CHROMIUM });
   t.after(() => browser.close());
   const page = await browser.newPage();
@@ -227,7 +227,7 @@ async function extensionRunner(t, page, beforeExecute) {
       return [{ result }];
     } },
   };
-  const load = state => import(`./firefox/background.js?${encodeURIComponent(t.name)}&state=${state}`);
+  const load = state => import(`../src/extension/background.js?${encodeURIComponent(t.name)}&state=${state}`);
   await load('initial');
   await page.exposeFunction('continueAutoQuizFill', message => listener(message, { tab: { id: 1 } }));
   const mockContentRuntime = () => {
@@ -298,7 +298,7 @@ test('Google Forms follows Next across documents and leaves submission and inval
 });
 
 test('Groq retries the same question after a rate limit and stops on prolonged limits', async (t) => {
-  const { ask, validateModelOptions } = await import('./firefox/answers.js');
+  const { ask, validateModelOptions } = await import('../src/extension/answers.js');
   const config = validateModelOptions({ provider: 'groq', model: 'test', apiKey: 'test' });
   const waits = [];
   const run = () => ask(config, 'Capital of France?', { choices: [] }, { onRetry: seconds => waits.push(seconds) });
@@ -321,11 +321,11 @@ test('Groq retries the same question after a rate limit and stops on prolonged l
   assert.deepEqual(waits, [2, 10, 20, 40]);
 });
 
-test('popup requests authentication only for Cloud and respects permission denial', async t => {
+test('narrow popup fits all modes and requests authentication only for Cloud', async t => {
   const browser = await chromium.launch({ executablePath: process.env.FORM_SIFT_CHROMIUM });
   t.after(() => browser.close());
   const page = await browser.newPage();
-  await page.route('https://popup.test/*', route => route.fulfill({ path: 'firefox' + new URL(route.request().url()).pathname }));
+  await page.route('https://popup.test/*', route => route.fulfill({ path: 'src/extension' + new URL(route.request().url()).pathname }));
   await page.addInitScript(() => {
     window.requests = [];
     window.browser = {
@@ -336,6 +336,12 @@ test('popup requests authentication only for Cloud and respects permission denia
     };
   });
   await page.goto('https://popup.test/panel.html');
+  await page.setViewportSize({ width: 320, height: 640 });
+  for (const mode of ['MCP', 'Answer key', 'Local', 'Cloud']) {
+    await page.getByText(mode, { exact: true }).click();
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), mode);
+  }
+  await page.getByText('Local', { exact: true }).click();
   for (const cloud of [false, true]) {
     if (cloud) {
       await page.getByText('Cloud', { exact: true }).click();
@@ -357,7 +363,7 @@ for (const [provider, endpoint] of [
   ['deepseek', 'https://api.deepseek.com/chat/completions'],
 ]) {
   test(`${provider} authenticates, returns choices and skips refusals`, async t => {
-    const { ask, validateModelOptions, validateAnswer } = await import('./firefox/answers.js');
+    const { ask, validateModelOptions, validateAnswer } = await import('../src/extension/answers.js');
     const config = validateModelOptions({ provider, model: 'test-model', apiKey: 'test-key' });
     const field = { choices: ['A', 'B'], multiple: true };
     const run = async () => validateAnswer(await ask(config, 'Choose both', field), field);
@@ -387,12 +393,12 @@ for (const [provider, endpoint] of [
 }
 
 test('Cloud restores legacy keys, isolates providers and saves the model with each preset', async t => {
-  const { CLOUD_PROVIDERS } = await import('./firefox/answers.js');
-  const { default: manifest } = await import('./firefox/manifest.json', { with: { type: 'json' } });
+  const { CLOUD_PROVIDERS } = await import('../src/extension/answers.js');
+  const { default: manifest } = await import('../src/extension/manifest.json', { with: { type: 'json' } });
   const browser = await chromium.launch({ executablePath: process.env.FORM_SIFT_CHROMIUM });
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 432, height: 600 } });
-  await page.route('https://popup.test/*', route => route.fulfill({ path: 'firefox' + new URL(route.request().url()).pathname }));
+  await page.route('https://popup.test/*', route => route.fulfill({ path: 'src/extension' + new URL(route.request().url()).pathname }));
   await page.addInitScript(() => {
     window.browser = {
       tabs: { query: async () => [{ id: 2, url: 'https://docs.google.com/forms/d/e/demo/viewform' }] },
@@ -506,7 +512,7 @@ test('Google Forms sends each nested checklist once and verifies the selected bo
 });
 
 test('extension fills hosted dropdowns, labeled grid rows and native date and time controls', async t => {
-  const { scanFields, applyFields } = await import('./firefox/fields.js');
+  const { scanFields, applyFields } = await import('../src/extension/fields.js');
   const browser = await chromium.launch({ executablePath: process.env.FORM_SIFT_CHROMIUM });
   t.after(() => browser.close());
   const page = await browser.newPage();
@@ -752,7 +758,7 @@ test('Cancel stops a request and a Groq retry, and the popup can start another f
     return new Promise((_, reject) => request.addEventListener('abort', () => reject(request.reason), { once: true }));
   });
   const popup = await browser.newPage();
-  await popup.route('https://popup.test/*', route => route.fulfill({ path: 'firefox' + new URL(route.request().url()).pathname }));
+  await popup.route('https://popup.test/*', route => route.fulfill({ path: 'src/extension' + new URL(route.request().url()).pathname }));
   await popup.exposeFunction('extensionMessage', msg => run.send(msg));
   await popup.addInitScript(url => {
     window.browser = {
@@ -840,7 +846,7 @@ test('exports all Google Forms sections and retains imported answer keys across 
       <label>Country <input></label></form>` }));
   await page.goto('https://example.test/form');
   const context = await browser.newContext();
-  await context.route('https://popup.test/*', route => route.fulfill({ path: 'firefox' + new URL(route.request().url()).pathname }));
+  await context.route('https://popup.test/*', route => route.fulfill({ path: 'src/extension' + new URL(route.request().url()).pathname }));
   await context.exposeFunction('extensionMessage', msg => run.send(msg));
   await context.addInitScript(url => {
     const read = () => JSON.parse(localStorage.data ?? '{}');
@@ -921,7 +927,7 @@ test('exports all Google Forms sections and retains imported answer keys across 
 });
 
 test('MCP popup shares one form, previews answers after reopening and waits for approval', async t => {
-  const { createBridge } = await import('./mcp.js');
+  const { createBridge } = await import('../mcp.js');
   const bridge = await createBridge({ port: 0 });
   const browser = await chromium.launch({ executablePath: process.env.FORM_SIFT_CHROMIUM });
   const page = await browser.newPage();
@@ -935,7 +941,7 @@ test('MCP popup shares one form, previews answers after reopening and waits for 
     await bridge.close();
     await browser.close();
   });
-  await popup.route('https://popup.test/*', route => route.fulfill({ path: 'firefox' + new URL(route.request().url()).pathname }));
+  await popup.route('https://popup.test/*', route => route.fulfill({ path: 'src/extension' + new URL(route.request().url()).pathname }));
   await popup.exposeFunction('extensionMessage', msg => run.send(msg));
   await popup.addInitScript(url => {
     window.browser = {
@@ -948,6 +954,7 @@ test('MCP popup shares one form, previews answers after reopening and waits for 
     };
   }, page.url());
   await popup.goto('https://popup.test/panel.html');
+  await popup.selectOption('#scope', 'tab');
   await popup.getByText('Advanced settings').click();
   await popup.fill('#mcpUrl', bridge.url);
   await popup.fill('#mcpToken', bridge.token);
@@ -965,4 +972,210 @@ test('MCP popup shares one form, previews answers after reopening and waits for 
   await popup.getByText('Stop sharing').click();
   await popup.getByText('Share this form', { exact: true }).waitFor();
   assert.equal(bridge.isConnected(), false);
+});
+
+test('Manual web chat replaces stale clipboard text, opens Claude and reviews a reply after reopening without sending the form', async t => {
+  const browser = await chromium.launch({ executablePath: process.env.FORM_SIFT_CHROMIUM });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.route('https://form.test/', route => route.fulfill({ contentType: 'text/html',
+    body: '<form><label>City <input id="city"></label><label>Name <input value="Already answered"></label><button>Submit</button></form>' }));
+  await page.goto('https://form.test/');
+  const run = await extensionRunner(t, page);
+  const popup = await browser.newPage({ viewport: { width: 432, height: 600 } });
+  popup.setDefaultTimeout(5000);
+  await popup.route('https://popup.test/*', route => route.fulfill({ path: 'src/extension' + new URL(route.request().url()).pathname }));
+  await popup.exposeFunction('extensionMessage', msg => run.send(msg));
+  await popup.addInitScript(url => {
+
+    window.browser = {
+      tabs: { query: async () => [{ id: 1, url }], create: async opts => { window.opened = opts.url; } },
+      storage: { local: {
+        get: async () => JSON.parse(localStorage.data || '{}'),
+        set: async data => { localStorage.data = JSON.stringify({ ...await browser.storage.local.get(), ...data }); },
+        onChanged: { addListener() {} },
+      } },
+      permissions: { request: async () => true },
+      runtime: { sendMessage: msg => window.extensionMessage(msg) },
+    };
+  }, page.url());
+  await popup.goto('https://popup.test/panel.html');
+  await popup.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await popup.bringToFront();
+  await popup.evaluate(() => navigator.clipboard.writeText('Make another set of exam'));
+  assert.equal(await popup.locator('.modes label').count(), 4);
+  await popup.locator('.modes').getByText('Answer key').click();
+  await popup.selectOption('#keySource', 'chatgpt');
+  await popup.click('#copyPrompt');
+  await popup.getByText(/Prompt copied/).waitFor();
+  const readClipboard = () => popup.evaluate(() => navigator.clipboard.readText());
+  const prompt = await readClipboard();
+  assert.equal(prompt, await popup.inputValue('#manualPrompt'));
+  assert.match(prompt, /^Answer the following form questions/);
+  assert.match(prompt, /"question":"City"/);
+  assert.doesNotMatch(prompt, /Make another set of exam/);
+  await popup.click('#openChat');
+  assert.equal(await popup.evaluate(() => window.opened), 'https://chatgpt.com/');
+  await popup.locator('.modes').getByText('MCP').click();
+  await popup.selectOption('#assistant', 'codex');
+  const { default: manifest } = await import('../src/extension/manifest.json', { with: { type: 'json' } });
+  assert.ok(!manifest.permissions.includes('downloads') && !manifest.optional_permissions?.includes('downloads'));
+  await popup.click('#copyCommand');
+  await popup.getByText(/Command copied/).waitFor();
+  const command = await readClipboard();
+  assert.equal(command, await popup.textContent('#setupCommand'));
+  const cd = 'cd "$HOME/Downloads/autoquiz-main" && ';
+  assert.equal(command, cd + 'node tools/setup-codex.js');
+  await popup.click('#otherFolder summary');
+  await popup.click('#copyLaunch');
+  await popup.waitForFunction(async () => await navigator.clipboard.readText() === 'node tools/setup-codex.js');
+  for (const client of ['chatgpt', 'claude']) {
+    await popup.selectOption('#assistant', client);
+    assert.equal(await popup.textContent('#setupCommand'), cd + 'node tools/web-companion.js');
+    assert.equal(await popup.textContent('#launchCommand'), 'node tools/web-companion.js');
+    await popup.click('#copyCommand');
+    await popup.waitForFunction(async expected => await navigator.clipboard.readText() === expected, cd + 'node tools/web-companion.js');
+  }
+  await popup.selectOption('#assistant', 'desktop');
+  assert.ok(await popup.isHidden('#copyCommand'));
+  await popup.selectOption('#assistant', 'codex');
+  assert.equal(await popup.textContent('#setupCommand'), command);
+  assert.equal(await popup.locator('#copyPrompt').isVisible(), false);
+  await popup.locator('.modes').getByText('Answer key').click();
+  await popup.selectOption('#keySource', 'claude');
+  await popup.click('#copyPrompt');
+  await popup.getByText(/Prompt copied/).waitFor();
+  assert.equal(await readClipboard(), prompt);
+  await popup.click('#openChat');
+  assert.equal(await popup.evaluate(() => window.opened), 'https://claude.ai/new');
+  assert.doesNotMatch(prompt, /Already answered|form.test/);
+  await popup.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async () => { throw Error('blocked'); } } });
+  });
+  await popup.click('#copyPrompt');
+  await popup.getByText(/Copy failed/).waitFor();
+  assert.equal(await popup.locator('#manualPrompt').evaluate(el => el.value.slice(el.selectionStart, el.selectionEnd)), prompt);
+  const { ref } = JSON.parse(prompt.split('\n').at(-2));
+  await popup.reload();
+  await popup.fill('#reply', '{"ref":"wrong","answers":["Paris"]}');
+  await popup.click('#preview');
+  await popup.getByText(/does not match/).waitFor();
+  await popup.fill('#reply', '```json\n' + JSON.stringify({ ref, answers: ['Paris'] }) + '\n```');
+  await popup.click('#preview');
+  await popup.getByText('Paris', { exact: true }).waitFor();
+  assert.equal(await page.inputValue('#city'), '');
+  await popup.click('#applyWeb');
+  await popup.getByText(/Filled 1 of 1/).waitFor();
+  assert.equal(await page.inputValue('#city'), 'Paris');
+});
+
+test('web replies validate exact choices, skipped answers and form identity', async () => {
+  const { makePrompt, parseReply } = await import('../src/extension/web-chat.js');
+  const tab = { id: 17, url: 'https://form.test/' };
+  const questions = [
+    { question: 'Choose', multiple: true, choices: ['A', 'B', 'C'] },
+    { question: 'Name', choices: [] },
+  ];
+  const { ref } = await makePrompt(tab, questions);
+  const answer = JSON.stringify({ ref, answers: [['A', 'C'], null] });
+  assert.deepEqual(parseReply(answer, ref, questions), [[0, [0, 2]]]);
+  assert.throws(() => parseReply(answer.replace('"C"', '"D"'), ref, questions), /Invalid or ambiguous/);
+  const other = await makePrompt({ ...tab, id: 18 }, questions);
+  assert.throws(() => parseReply(answer, other.ref, questions), /does not match/);
+});
+
+test('MCP link mode opens the requested form, fills both sections without prompts and leaves Submit alone', async t => {
+  const { createBridge } = await import('../mcp.js');
+  const bridge = await createBridge({ port: 0 });
+  const browser = await chromium.launch({ executablePath: process.env.FORM_SIFT_CHROMIUM });
+  const page = await browser.newPage();
+  const base = 'https://docs.google.com/forms/d/e/linkdemo/';
+  const row = n => [n, 'City', null, 0, [[n, null, true]]];
+  const definition = JSON.stringify([null, [null, [row(1), [2, 'Second', null, 8, null], row(3)]]]);
+  await page.route(base + '**', route => {
+    const second = route.request().url().includes('formResponse');
+    return route.fulfill({ contentType: 'text/html', body: `
+      <script>var FB_PUBLIC_LOAD_DATA_ = ${definition};</script>
+      <form action="${base}formResponse">
+        <input type="hidden" name="pageHistory" value="${second ? '0,1' : '0'}">
+        <label>City <input id="city"></label>
+        <button type="button" onclick="${second ? 'document.body.dataset.submitted=1' :
+          "sessionStorage.first=city.value;location.href='formResponse'"}">${second ? 'Submit' : 'Next'}</button>
+      </form>` });
+  });
+  const run = await extensionRunner(t, page);
+  t.after(async () => {
+    await bridge.close();
+    await browser.close();
+  });
+  globalThis.browser.tabs.create = async ({ url }) => {
+    await page.goto(url);
+    return { id: 1 };
+  };
+  globalThis.browser.tabs.get = async id => ({ id, url: page.url(), status: 'complete' });
+  await run.send({ type: 'mcp-connect', links: true, url: bridge.url, token: bridge.token });
+  const { scanId, questions } = await bridge.call('scan', { url: base + 'viewform' });
+  assert.equal(questions.length, 2);
+  questions[0].answer = 'Manila';
+  questions[1].answer = 'Tokyo';
+  const accepted = await bridge.call('fill', { scanId, answers: { version: 1, questions } });
+  assert.equal(accepted.pending, true);
+  const deadline = Date.now() + 6000;
+  let status;
+  do {
+    await new Promise(resolve => setTimeout(resolve, 100));
+    status = (await bridge.call('tab-info')).status;
+  } while (status.running && Date.now() < deadline);
+  assert.equal(status.filled, 2, status.message);
+  assert.equal(await page.evaluate(() => sessionStorage.first), 'Manila');
+  assert.equal(await page.inputValue('#city'), 'Tokyo');
+  assert.equal(await page.locator('body').getAttribute('data-submitted'), null);
+  await run.send({ type: 'mcp-disconnect' });
+});
+
+test('web connector popup uses the separate web port and distinguishes tunnel readiness from sign-in', async t => {
+  const browser = await chromium.launch({ executablePath: process.env.FORM_SIFT_CHROMIUM });
+  t.after(() => browser.close());
+  const popup = await browser.newPage({ viewport: { width: 432, height: 600 } });
+  popup.setDefaultTimeout(5500);
+  await popup.route('https://popup.test/*', route => route.fulfill({ path: 'src/extension' + new URL(route.request().url()).pathname }));
+  await popup.addInitScript(() => {
+    window.browser = {
+      tabs: { query: async () => [{ id: 1, url: 'about:blank' }] },
+      storage: { local: { get: async () => ({ answerMode: 'mcp' }), set: async () => {}, onChanged: { addListener() {} } } },
+      permissions: { request: async () => true },
+      runtime: { getPlatformInfo: async () => ({ os: 'win' }), sendMessage: async msg => {
+        if (msg.type === 'status') return null;
+        if (msg.type === 'mcp-connect') {
+          window.requested = msg;
+          window.connection = { connected: true, links: true, web: {
+            provider: msg.webProvider, phase: 'ready', url: 'https://demo.trycloudflare.com/mcp', pin: 'private' } };
+        }
+        if (msg.type === 'mcp-disconnect') window.connection = { connected: false };
+        return { mcp: window.connection };
+      } },
+    };
+  });
+  await popup.goto('https://popup.test/panel.html');
+  await popup.selectOption('#assistant', 'chatgpt');
+  assert.ok(await popup.isEnabled('#copyCommand'));
+  assert.match(await popup.textContent('#terminalHelp'), /PowerShell/);
+  assert.equal(await popup.textContent('#setupCommand'), 'cd "$HOME/Downloads/autoquiz-main"; if ($?) { node tools/web-companion.js }');
+  await popup.fill('#mcpToken', '42781.' + 'a'.repeat(64));
+  await popup.click('#mcpToggle');
+  await popup.getByText(/Tunnel ready/).waitFor();
+  const msg = await popup.evaluate(() => window.requested);
+  assert.equal(msg.url, 'http://127.0.0.1:42781');
+  assert.equal(msg.links, true);
+  assert.equal(msg.webProvider, 'chatgpt');
+  assert.equal(await popup.textContent('#connectorUrl'), 'https://demo.trycloudflare.com/mcp');
+  assert.ok(!await popup.evaluate(() => document.body.innerText.includes('a'.repeat(64))));
+  await popup.evaluate(() => Object.assign(window.connection.web, {
+    pin: null, authorized: true, lastCall: Date.now(), expires: Date.now() + 10000,
+  }));
+  await popup.getByText(/Assistant connected/).waitFor();
+  assert.equal(await popup.locator('#copyPin').isVisible(), false);
+  await popup.click('#mcpToggle');
+  await popup.getByText('Start web connection').waitFor();
+  assert.equal(await popup.locator('#connector').isVisible(), false);
 });

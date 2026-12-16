@@ -1,11 +1,11 @@
-AutoQuiz 1.2.6 for Firefox Desktop
+AutoQuiz 1.7.0 for Firefox Desktop
 
 The ZIP contains the complete readable extension source. No build, bundled libraries, remote executable code or additional source archive is needed. The developer deleted the previous AutoQuiz listing (formsift@formsift.local) while review was pending. This submission uses a new Gecko ID because the deleted ID is reserved. The separate Node CLI is outside the extension.
 
 Test without an account, API key or model
 
-1. Download demo.html and demo.answers.json from https://github.com/ncvq/autoquiz using the raw file downloads. Put them in an empty directory. From that directory run python3 -m http.server 8765 --bind 127.0.0.1 and open http://127.0.0.1:8765/demo.html in Firefox.
-2. Open AutoQuiz, choose Answer key, select demo.answers.json and click Fill unanswered fields. Expect the hashing explanation, HTTPS, Python and Rust, and PNG. The popup should report four detected questions filled. No model request is made.
+1. Download demo.html and demo.answers.json from https://github.com/ncvq/autoquiz/tree/main/examples using the raw file downloads. Put them in an empty directory. From that directory run python3 -m http.server 8765 --bind 127.0.0.1 and open http://127.0.0.1:8765/demo.html in Firefox.
+2. Open AutoQuiz, choose Answer key, click Choose JSON file and select demo.answers.json in the import tab. Reopen AutoQuiz on the form and click Fill unanswered fields. Expect the hashing explanation, HTTPS, Python and Rust, and PNG. The popup should report four detected questions filled. No model request is made.
 3. Reload the sample, type your own explanation and repeat. The existing text should be preserved. Stop the test server with Ctrl+C.
 
 Optional features
@@ -14,5 +14,7 @@ Optional features
 • Local — Run Ollama with qwen2.5:3b installed. Allow the extension origin in OLLAMA_ORIGINS if prompted by a 403, then restart Ollama. Open a fresh sample form, select Local and grant localhost and website content permissions. Answers vary.
 • Cloud — Saving, updating and deleting a dummy preset can be tested without making a request. Select another provider and verify the key clears. For live answers choose a model, use a personal key for the selected provider on a fresh sample and grant its API host, website content and authentication permissions. No developer account with AutoQuiz is needed. No credentials are bundled. Do not submit private data.
 • Declining a requested permission should stop the fill. The answer-key demo remains available without model permissions.
+
+The optional web chat workflow uses clipboardWrite to copy a prompt on request. The user transfers the prompt and reply manually. MCP requires a paired companion on 127.0.0.1. Google Forms link mode allows automatic filling while connected. The experimental web companion can start a public tunnel only after the user starts a web connection. See the privacy policy for data handling.
 
 activeTab and scripting read and fill the invoked tab. Optional Google Docs access allows subsequent sections to load. Storage retains user-saved presets locally. Model output is parsed as JSON and validated against field constraints. The extension does not submit forms.
