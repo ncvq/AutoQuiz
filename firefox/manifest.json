@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "AutoQuiz",
-  "version": "1.2.6",
-  "description": "Fill the current form from your answers, local Ollama, or a cloud model of your choice.",
+  "version": "1.3.0",
+  "description": "Fill the current form using an answer key, Ollama, a cloud model or a local MCP assistant.",
   "browser_specific_settings": {
     "gecko": {
       "id": "{44cdf3a3-d75e-4971-9eb4-2606b38c4273}",

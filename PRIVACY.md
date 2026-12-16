@@ -1,8 +1,8 @@
 # AutoQuiz Firefox extension privacy policy
 
-Effective December 13, 2026 · Version 1.2.6
+Effective December 16, 2026 · Version 1.3.0
 
-AutoQuiz fills forms when you click **Fill unanswered fields**. The developer operates no service that receives your form contents, credentials or usage statistics. The extension contains no ads, analytics or tracking.
+AutoQuiz fills forms when you click **Fill unanswered fields** or approve an MCP fill. The developer operates no service that receives your form contents, credentials or usage statistics. The extension contains no ads, analytics or tracking.
 
 ## What the extension reads
 
@@ -11,6 +11,7 @@ The popup checks the active tab’s address to identify Google Forms. During a f
 - **Answer key** reads your selected JSON file in the browser. AutoQuiz sends neither the file nor its contents to a model. Matching answers are written into the form.
 - **Local** sends question text, choices and field constraints to Ollama at 127.0.0.1 on port 11434 with your chosen model name. For on-device processing, choose a downloaded model and check your Ollama configuration. AutoQuiz does not control whether your Ollama installation uses remote services.
 - **Cloud** sends the question text, choices, field constraints, selected model ID and API key over HTTPS to the selected service. The service sees your network address. OpenRouter also forwards the model request to a model provider. AutoQuiz requests `store=false` for Groq and OpenAI. Processing and retention depend on the service. Questions and options may contain sensitive information. Use Cloud only for content you are permitted to share.
+- **MCP** connects to a local process on `127.0.0.1` when you choose **Share this form**. The connected assistant can read the shared tab title, URL, questions, choices, constraints, Google Forms sections and fill status. The assistant may send this data to its own cloud provider. Approve each section before changes. Choose **Stop sharing** to disconnect and cancel pending work. The extension keeps the pairing code in memory. The optional Codex setup stores a reusable code in `~/.autoquiz/pairing-code` on your computer.
 
 | Selected service | API host |
 | --- | --- |
@@ -21,7 +22,7 @@ The popup checks the active tab’s address to identify Google Forms. During a f
 | [OpenRouter](https://openrouter.ai/privacy) | `openrouter.ai` |
 | [DeepSeek](https://cdn.deepseek.com/policies/en-US/deepseek-privacy-policy.html) | `api.deepseek.com` |
 
-AutoQuiz does not include the page address, screenshots, cookies or your other filled responses as separate model inputs. The form website can read answers as they are entered and may save drafts or receive data when you advance. Auto-next follows supported Google Forms sections using the same answer source until it stops. Clear Auto-next to review each section first. You control final submission.
+For direct Local and Cloud requests, AutoQuiz does not include the page address, screenshots, cookies or your other filled responses as separate model inputs. The form website can read answers as they are entered and may save drafts or receive data when you advance. Auto-next follows supported Google Forms sections using the same answer source until it stops. Clear Auto-next to review each section first. You control final submission.
 
 ## Storage and controls
 

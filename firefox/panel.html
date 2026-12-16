@@ -13,6 +13,7 @@
         <label><input type="radio" name="mode" value="ollama" checked><span>Local</span></label>
         <label><input type="radio" name="mode" value="cloud"><span>Cloud</span></label>
         <label><input type="radio" name="mode" value="file"><span>Answer key</span></label>
+        <label><input type="radio" name="mode" value="mcp"><span>MCP</span></label>
       </div>
       <fieldset id="ollama">
         <label for="model">Ollama model</label>
@@ -45,8 +46,35 @@
         <button type="button" id="chooseFile">Choose JSON file</button>
         <button type="button" id="export">Export blank answer key</button>
       </fieldset>
+      <fieldset id="mcp" hidden disabled>
+        <div id="pair">
+          <p>Use a local assistant such as Codex. Sharing lets it read this form’s questions and choices, including other Google Forms sections.</p>
+          <details>
+            <summary>First time using Codex?</summary>
+            <p>In the AutoQuiz project folder, run <code>npm run setup:codex</code> with Node.js and Codex CLI installed. Restart Codex and paste the private code below. Never send it in chat.</p>
+          </details>
+          <label for="mcpToken">Private pairing code</label>
+          <input id="mcpToken" type="password" autocomplete="off" placeholder="Paste code from your computer">
+          <details>
+            <summary>Advanced settings</summary>
+            <label for="mcpUrl">Local bridge address</label>
+            <input id="mcpUrl" value="http://127.0.0.1:39481" spellcheck="false">
+          </details>
+        </div>
+        <p id="mcpState"></p>
+        <button type="button" id="mcpToggle">Share this form</button>
+      </fieldset>
       <label id="navigation" hidden><input type="checkbox" id="next" checked> Auto-next on Google Forms</label>
     </fieldset>
+    <section id="review" hidden>
+      <strong id="reviewTitle"></strong>
+      <ol id="reviewItems"></ol>
+      <p id="reviewNote"></p>
+      <div class="file-actions">
+        <button type="button" id="decline">Decline</button>
+        <button type="button" id="approve">Apply answers</button>
+      </div>
+    </section>
     <div class="fill-actions">
       <button type="submit" disabled>Fill unanswered fields</button>
       <button type="button" id="cancel" hidden>Cancel</button>

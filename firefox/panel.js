@@ -7,11 +7,16 @@ const cancel = document.querySelector('#cancel');
 const next = document.querySelector('#next');
 const chooseFile = document.querySelector('#chooseFile');
 const removeFile = document.querySelector('#removeFile');
+const mcpUrl = document.querySelector('#mcpUrl');
+const mcpToken = document.querySelector('#mcpToken');
+const mcpToggle = document.querySelector('#mcpToggle');
+const mcpState = document.querySelector('#mcpState');
 const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
 const tabId = tab.id;
 let localError = false;
 let job;
 let starting = false;
+let mcp = { connected: false, connecting: false, url: 'http://127.0.0.1:39481', error: null };
 const googleForm = /^https:\/\/docs\.google\.com\/forms\/(?:u\/\d+\/)?d\/(?:e\/)?[\w-]+\/(?:viewform|formResponse)(?:[?#]|$)/.test(tab.url);
 document.querySelector('#navigation').hidden = !googleForm;
 
@@ -115,11 +120,44 @@ presetName.addEventListener('keydown', event => {
 });
 remove.addEventListener('click', () => changePreset(true));
 
+function showMcp() {
+  document.querySelector('#pair').hidden = mcp.connected;
+  mcpUrl.disabled = mcpToken.disabled = mcp.connected || mcp.connecting;
+  mcpToggle.disabled = mcp.connecting;
+  mcpToggle.textContent = mcp.connected ? 'Stop sharing' : mcp.connecting ? 'Connecting…' : 'Share this form';
+  next.disabled = mcp.connected && form.elements.mode.value === 'mcp';
+  mcpState.textContent = mcp.connected
+    ? `Sharing “${mcp.title}”. Ask your assistant to scan and answer it. Return to this tab when the toolbar shows ! to review.`
+    : mcp.error || `Ready to share “${tab.title || tab.url}”. You approve changes before they’re applied.`;
+  const review = document.querySelector('#review');
+  const pending = mcp.tabId === tabId && mcp.review;
+  review.hidden = !pending;
+  if (!pending || review.dataset.id === pending.id) return;
+  review.dataset.id = pending.id;
+  document.querySelector('#reviewTitle').textContent = pending.provider
+    ? `Send questions and choices to ${pending.provider}?` : 'Review this section';
+  const items = document.querySelector('#reviewItems');
+  items.replaceChildren(...pending.items.map(({ question, answer }) => {
+    const row = document.createElement('li');
+    const value = document.createElement('strong');
+    value.textContent = answer;
+    row.append(question, value);
+    return row;
+  }));
+  document.querySelector('#reviewNote').textContent = pending.advance
+    ? 'Auto-next is enabled. Each section requires approval. Submission stays manual.'
+    : 'Only this section. Submission stays manual.';
+  document.querySelector('#approve').textContent = pending.provider ? 'Allow model request'
+    : pending.advance ? 'Apply and continue' : 'Apply answers';
+}
+
 function showJob() {
   if (job?.running || !localError) status.textContent = job?.message || 'Ready. Review answers before submitting.';
   const busy = starting || Boolean(job?.running);
-  button.disabled = busy || (form.elements.mode.value === 'file' && !answerFile);
-  cancel.hidden = !job?.running;
+  const mode = form.elements.mode.value;
+  button.hidden = mode === 'mcp';
+  button.disabled = busy || mode === 'mcp' || (mode === 'file' && !answerFile);
+  cancel.hidden = !job?.running || Boolean(mcp.review && mcp.tabId === tabId);
   cancel.disabled = Boolean(job?.cancelling);
   form.querySelector('fieldset').disabled = busy;
 }
@@ -145,6 +183,8 @@ function showSource() {
   for (const section of form.querySelectorAll('fieldset fieldset')) {
     section.disabled = section.hidden = section.id !== form.elements.mode.value;
   }
+  next.disabled = false;
+  if (form.elements.mode.value === 'mcp') showMcp();
 }
 
 function showError(error) {
@@ -196,9 +236,76 @@ exportButton.addEventListener('click', async () => {
   }
 });
 
+for (const id of ['approve', 'decline']) {
+  document.getElementById(id).addEventListener('click', async () => {
+    try {
+      const pending = mcp.review;
+      if (!pending || mcp.tabId !== tabId) return;
+      if (id === 'approve' && pending.provider && pending.provider !== 'ollama') {
+        const origin = new URL(CLOUD_PROVIDERS.get(pending.provider).url).origin;
+        if (!await browser.permissions.request({ origins: [origin + '/*'], data_collection: ['websiteContent', 'authenticationInfo'] })) {
+          throw new Error('Cloud permission declined.');
+        }
+      }
+      await browser.runtime.sendMessage({ type: 'mcp-review', id: pending.id, tabId, approve: id === 'approve' });
+      await refresh();
+    } catch (error) { showError(error); }
+  });
+}
+
+mcpToggle.addEventListener('click', async () => {
+  localError = true;
+  try {
+    if (mcp.connected) {
+      const res = await browser.runtime.sendMessage({ type: 'mcp-disconnect' });
+      if (res?.mcp) mcp = res.mcp;
+      showMcp();
+      status.textContent = 'Disconnected from MCP bridge.';
+      return;
+    }
+    let parsed;
+    try {
+      parsed = new URL(mcpUrl.value.trim());
+    } catch {
+      throw new Error('Enter a valid local MCP bridge URL (http://127.0.0.1:PORT).');
+    }
+    if (parsed.protocol !== 'http:' || parsed.hostname !== '127.0.0.1') {
+      throw new Error('MCP bridge URL must use http://127.0.0.1.');
+    }
+    const token = mcpToken.value.trim();
+    if (!token) throw new Error('Paste your pairing code first.');
+    const granted = await browser.permissions.request({
+      origins: ['http://127.0.0.1/*', ...(googleForm && next.checked ? ['https://docs.google.com/*'] : [])],
+      data_collection: ['websiteContent'],
+    });
+    if (!granted) throw new Error('Permission required for the local MCP bridge.');
+    mcp = { ...mcp, connecting: true, error: null };
+    showMcp();
+    const res = await browser.runtime.sendMessage({ type: 'mcp-connect', tabId, autoNext: next.checked, url: parsed.origin, token });
+    if (res?.mcp) mcp = res.mcp;
+    showMcp();
+    mcpToken.value = '';
+    localError = false;
+    status.textContent = 'Sharing this form. You can close this popup.';
+  } catch (error) {
+    mcp = { ...mcp, connected: false, connecting: false, error: error.message };
+    showMcp();
+    showError(error);
+  }
+});
+
 async function refresh() {
   try {
-    job = await browser.runtime.sendMessage({ type: 'status', tabId });
+    const [tabStatus, mcpStatus] = await Promise.all([
+      browser.runtime.sendMessage({ type: 'status', tabId }),
+      browser.runtime.sendMessage({ type: 'mcp-status' }).catch(() => null),
+    ]);
+    job = tabStatus;
+    if (mcpStatus?.mcp) {
+      mcp = mcpStatus.mcp;
+      if (mcp.connected && mcp.url) mcpUrl.value = mcp.url;
+      showMcp();
+    }
     showJob();
   } catch (error) {
     status.textContent = error.message;
@@ -206,7 +313,7 @@ async function refresh() {
 }
 form.addEventListener('submit', async (event) => {
   event.preventDefault();
-  if (starting || job?.running) return;
+  if (starting || job?.running || form.elements.mode.value === 'mcp') return;
   const cloud = form.elements.mode.value === 'cloud';
   const mode = cloud ? provider.value : form.elements.mode.value;
   localError = false;

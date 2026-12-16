@@ -219,7 +219,7 @@ async function extensionRunner(t, page, beforeExecute) {
       set: async updates => Object.assign(session, structuredClone(updates)),
       remove: async key => { delete session[key]; },
     } },
-    tabs: { onRemoved: { addListener() {} }, get: async () => ({ url: page.url() }) },
+    tabs: { onRemoved: { addListener() {} }, get: async id => ({ id, title: 'Demo', url: page.url() }) },
     scripting: { async executeScript({ func, args }) {
       await beforeExecute?.(func, args);
       const handle = await page.evaluateHandle(func => (0, eval)(`(${func})`), func.toString());
@@ -918,4 +918,51 @@ test('exports all Google Forms sections and retains imported answer keys across 
   await popup.getByRole('button', { name: 'Choose JSON file' }).waitFor();
   assert.equal(await fill.isEnabled(), false);
   assert.equal(await popup.evaluate(async () => (await browser.storage.local.get()).answerFile), undefined);
+});
+
+test('MCP popup shares one form, previews answers after reopening and waits for approval', async t => {
+  const { createBridge } = await import('./mcp.js');
+  const bridge = await createBridge({ port: 0 });
+  const browser = await chromium.launch({ executablePath: process.env.FORM_SIFT_CHROMIUM });
+  const page = await browser.newPage();
+  await page.route('https://form.test/', route => route.fulfill({ contentType: 'text/html',
+    body: '<form><label>City <input id="city"></label><button>Submit</button></form>' }));
+  await page.goto('https://form.test/');
+  const run = await extensionRunner(t, page);
+  const popup = await browser.newPage({ viewport: { width: 432, height: 600 } });
+  popup.setDefaultTimeout(6000);
+  t.after(async () => {
+    await bridge.close();
+    await browser.close();
+  });
+  await popup.route('https://popup.test/*', route => route.fulfill({ path: 'firefox' + new URL(route.request().url()).pathname }));
+  await popup.exposeFunction('extensionMessage', msg => run.send(msg));
+  await popup.addInitScript(url => {
+    window.browser = {
+      tabs: { query: async () => [{ id: 1, url, title: 'Demo' }] },
+      storage: { local: {
+        get: async () => ({ answerMode: 'mcp' }), set: async () => {}, onChanged: { addListener() {} },
+      } },
+      permissions: { request: async () => true },
+      runtime: { sendMessage: msg => window.extensionMessage(msg) },
+    };
+  }, page.url());
+  await popup.goto('https://popup.test/panel.html');
+  await popup.getByText('Advanced settings').click();
+  await popup.fill('#mcpUrl', bridge.url);
+  await popup.fill('#mcpToken', bridge.token);
+  await popup.getByText('Share this form', { exact: true }).click();
+  await popup.getByText('Stop sharing').waitFor();
+  assert.equal(await popup.inputValue('#mcpToken'), '');
+  assert.equal((await bridge.call('scan')).questions[0].question, 'City');
+  assert.equal((await bridge.call('fill', { answers: { City: 'Manila' } })).pending, true);
+  await popup.reload();
+  await popup.getByText('Manila', { exact: true }).waitFor();
+  assert.equal(await page.inputValue('#city'), '');
+  await popup.click('#approve');
+  await page.waitForFunction(() => document.querySelector('#city').value === 'Manila', null, { timeout: 5000 });
+  await popup.getByText(/Filled 1 of 1/).waitFor();
+  await popup.getByText('Stop sharing').click();
+  await popup.getByText('Share this form', { exact: true }).waitFor();
+  assert.equal(bridge.isConnected(), false);
 });

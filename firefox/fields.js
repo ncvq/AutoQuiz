@@ -1,5 +1,6 @@
 // Firefox serializes this function into the active tab's isolated extension world.
-export function scanFields(token, expectedPage, pending, cancellable = false, exportOnly = false) {
+export function scanFields(token, expectedPage, pending, cancellable = false, exportOnly = false, sharedUrl = null) {
+  if (sharedUrl && location.href !== sharedUrl) throw new Error('The shared page changed. Scan again.');
   const scannedUrl = location.href;
   if (expectedPage) {
     const form = document.querySelector('form[action*="/formResponse"]');
@@ -289,7 +290,8 @@ export function scanFields(token, expectedPage, pending, cancellable = false, ex
 }
 
 // Google Forms sends the respondent-visible definitions for all sections in one JSON assignment.
-export function exportGoogleForm() {
+export function exportGoogleForm(sharedUrl = null) {
+  if (sharedUrl && location.href !== sharedUrl) throw new Error('The shared page changed. Scan again.');
   for (const script of document.scripts) {
     const source = script.textContent.match(/^\s*(?:var\s+)?FB_PUBLIC_LOAD_DATA_\s*=\s*(\[[\s\S]*\])\s*;?\s*$/)?.[1];
     if (!source) continue;

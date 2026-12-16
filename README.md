@@ -1,15 +1,15 @@
 # AutoQuiz
 
-AutoQuiz fills supported browser forms using a local answer file, Ollama, or a cloud model. It includes a Firefox extension and a Chromium command-line tool. Review your answers before submitting.
+AutoQuiz fills supported browser forms using a local answer file, Ollama, a cloud model or a connected MCP assistant. It includes a Firefox extension and a Chromium command-line tool. Review your answers before submitting.
 
 ## Try AutoQuiz in Firefox or Zen
 
-Use Firefox 140+ or a compatible Zen version. The extension runs directly in your browser. No Node.js, npm or build step is needed.
+Use Firefox 140+ or a compatible Zen version. The extension runs directly in your browser. Only the optional [local MCP connection](#local-mcp) needs a separate Node.js process.
 
 1. Download [the source ZIP](https://github.com/ncvq/autoquiz/archive/refs/heads/main.zip) and extract it. If you already have a packaged extension such as `AutoQuiz-1.2.6.zip`, keep it zipped.
 2. Paste `about:debugging#/runtime/this-firefox` into the address bar.
 3. Click **Load Temporary Add-on**. For the extracted source, select `autoquiz-main/firefox/manifest.json`. For a packaged extension, select the ZIP itself.
-4. Open a form, select **AutoQuiz** from the Extensions menu, choose an answer source and click **Fill unanswered fields**. Review the results before submitting.
+4. Open a form, select **AutoQuiz** from the Extensions menu, choose Local, Cloud or Answer key and click **Fill unanswered fields**. Review the results before submitting.
 
 Firefox removes temporary extensions on restart. Repeat steps 2 and 3 with the same files to load AutoQuiz again. [Mozilla loading instructions](https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/)
 
@@ -23,6 +23,7 @@ Open your form in a signed-in tab and click **AutoQuiz** in the Extensions menu.
 
 - **Local** uses an installed Ollama model on `127.0.0.1:11434`. The initial model is `qwen2.5:3b`.
 - **Cloud** lets you choose a provider and model. Paste the matching API key and click **Fill unanswered fields** to use it once. Choose **Other model…** to enter a compatible model ID. Switching providers clears the key field. Firefox requests access to the selected service when you fill.
+- **MCP** shares one form with a local AI assistant. Follow [Local MCP](#local-mcp) to set it up.
 - **Answer key** exports a blank JSON template and imports the completed file in a separate tab. The tab closes after a successful import. Reopen AutoQuiz to see the saved filename. The browser profile keeps one answer key until you click **Remove** or import a replacement. Try [demo.answers.json](demo.answers.json) with the sample form.
 
 The extension reads page labels directly. It handles standard text, number, radio, checkbox, select, date and time inputs. It also handles dropdowns with selectable options in the page, radio-based scales and ratings, and labeled rows in accessible and Google Forms grids. Each blank grid row is answered separately using its column labels. For an answer file, name each grid row as `Question / Row label` and use `YYYY-MM-DD` for dates or 24-hour `HH:MM` for times. Google Forms date and time widgets use one answer keyed by the question heading. AutoQuiz scans the current top-level document. Leave file uploads and passwords for manual entry. Embedded frames, image-only prompts and controls that load their choices on demand may be missed. Each supported checkbox question is counted once, with its options grouped together. AutoQuiz checks unanswered questions first, then applies the answers for that page. The final count reports how many detected questions it filled.
@@ -86,6 +87,30 @@ npm start -- "file://$(pwd)/demo.html" --provider groq --model openai/gpt-oss-12
 ```
 
 Replace the URL with a web form. Use `--wait` to sign in or navigate before the scan begins, `--form '#questionnaire'` when the page contains several forms, and `--language eng+tgl` if both Tesseract language packs are installed. Use `--endpoint http://127.0.0.1:11434` to point to an Ollama-compatible server that supports JSON schemas in `/api/generate`. Chrome runs in a fresh session. To use an existing Chromium installation, set `FORM_SIFT_CHROMIUM` to its executable path.
+
+## Local MCP
+
+Use the current source checkout for both the server and extension. Older extension ZIPs lack the MCP tab. The assistant must support local stdio MCP servers. A browser chat cannot connect directly to the extension's localhost address.
+
+### Connect Codex
+
+1. Install Node.js 22.12+ and the Codex CLI. In the extracted project folder run `npm ci`, then `npm run setup:codex`. This registers the server named `autoquiz` in Codex and prints your private code. Keep the folder in place.
+2. Restart Codex. It starts the server automatically. Use one Codex session at a time on port 39481. Running a second server can pair the wrong session.
+3. Open the HTTP or HTTPS form in Firefox or Zen. Choose **AutoQuiz → MCP**, paste the private code, set **Auto-next** if desired, and click **Share this form**. Keep the code out of chats and screenshots.
+4. Ask Codex, “Use AutoQuiz to scan my shared Firefox form. Propose answers, leave uncertain fields blank and tell me when to review.”
+5. When the toolbar shows **!**, reopen AutoQuiz on the shared tab. Check each proposed answer and approve or decline. Each review expires after five minutes. With Auto-next, review each section before continuing. Submission is always manual.
+6. Check the popup for the fill count or ask the assistant to check status. Click **Stop sharing** when finished. Switching tabs never redirects a fill.
+
+The setup command reuses the code in `~/.autoquiz/pairing-code`. Run setup again to display it. To unpair, stop sharing, run `codex mcp remove autoquiz`, close the server and delete that file. A new setup generates a fresh code. If pairing fails, check `codex mcp list`, restart Codex and check whether another process owns port 39481.
+
+### Other local clients
+
+Configure your client to launch `node /absolute/path/to/mcp.js --pair-file /absolute/path/to/private-code-file --bridge-port 39481`. Use a private text file with a long random code. Alternatively set `AUTOQUIZ_MCP_TOKEN` in the server environment. Change the port under **Advanced settings** if needed. The HTTP address is only for extension pairing. The client communicates over stdio. Use `--no-bridge` for Chromium alone.
+
+- `autoquiz_status` reports connection, shared tab and latest MCP job status under `firefox.tab.status`, plus Chromium status.
+- `autoquiz_scan` reads unanswered questions. With `target: "firefox"`, set `exportAll: true` for all Google Forms sections.
+- `autoquiz_fill` accepts an answers object or model settings. Firefox returns a pending acknowledgement. Check status after approval for counts. Model requests require separate consent. Auto-next requires both popup permission and `autoNext: true`.
+- With `target: "cli"`, supply a form URL for a separate Chromium session. This path applies validated answers immediately without the Firefox review step. Only configure trusted clients. Browser and OCR prerequisites are listed under [Command line](#command-line).
 
 ## Fill with your own answers
 
