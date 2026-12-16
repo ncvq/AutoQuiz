@@ -1,21 +1,8 @@
-import { showPairingCode } from './pairing.js';
+import { pairingFile, showPairingCode } from './pairing.js';
 import { execFileSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const directory = join(homedir(), '.autoquiz');
-const key = join(directory, 'pairing-code');
-await mkdir(directory, { recursive: true, mode: 0o700 });
-try {
-  await writeFile(key, randomBytes(18).toString('base64url'), { flag: 'wx', mode: 0o600 });
-} catch (error) {
-  if (error.code !== 'EEXIST') throw error;
-}
-const code = (await readFile(key, 'utf8')).trim();
-if (!code) throw new Error('Empty AutoQuiz pairing file.');
+const { key, code } = await pairingFile('pairing-code');
 const server = fileURLToPath(new URL('../mcp.js', import.meta.url));
 try {
   execFileSync('codex', ['mcp', 'add', 'autoquiz', '--', process.execPath, server, '--pair-file', key, '--bridge-port', '39481'], { stdio: 'inherit' });

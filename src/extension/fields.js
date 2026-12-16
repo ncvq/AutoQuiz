@@ -1,5 +1,5 @@
 // Firefox serializes this function into the active tab's isolated extension world.
-export function scanFields(token, expectedPage, pending, cancellable = false, exportOnly = false, sharedUrl = null) {
+export function scanFields(token, expectedPage, pending, cancellable = false, exportOnly = false, sharedUrl = null, watch = false) {
   if (sharedUrl && location.href !== sharedUrl) throw new Error('The shared page changed. Scan again.');
   const scannedUrl = location.href;
   if (expectedPage) {
@@ -270,6 +270,12 @@ export function scanFields(token, expectedPage, pending, cancellable = false, ex
         if (options.length ? answer.some((i) => !options[i].selected) : field.value !== value) continue;
       }
       filled++;
+      if (watch && !document.hidden) {
+        field.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+        const runtime = (globalThis.browser ?? globalThis.chrome).runtime;
+        if (!await runtime.sendMessage({ type: 'continue-fill', token, applied: true })) break;
+        await new Promise(resolve => setTimeout(resolve, 400));
+      }
     }
     return filled;
   }
@@ -279,8 +285,10 @@ export function scanFields(token, expectedPage, pending, cancellable = false, ex
   }));
   if (exportOnly) return questions;
   if (pending) {
-    // A Google Forms reload can discard the original document while the model answers.
-    if (JSON.stringify(questions) !== JSON.stringify(pending.questions)) {
+    // Chromium reorders object keys during script injection. Question and choice order still matter.
+    const signature = row => JSON.stringify(row, Object.keys(row).sort());
+    if (questions.length !== pending.questions.length ||
+        questions.some((row, i) => signature(row) !== signature(pending.questions[i]))) {
       throw new Error('Questions or choices changed during filling. Review the current section.');
     }
     return apply(pending.answers);

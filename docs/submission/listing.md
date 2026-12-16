@@ -37,4 +37,4 @@ Use AutoQuiz only where automation is allowed. It can miss embedded forms, unlab
 
 ## Release notes
 
-AutoQuiz 1.7.0 includes a shared browser extension ZIP, a web chat workflow under Answer key and local and experimental web MCP connections.
+AutoQuiz 1.9.0 includes a shared browser extension ZIP, a web chat workflow under Answer key and local and experimental web MCP connections.

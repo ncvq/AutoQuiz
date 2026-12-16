@@ -1,4 +1,4 @@
-AutoQuiz 1.7.0 for Firefox Desktop
+AutoQuiz 1.9.0 for Firefox Desktop
 
 The ZIP contains the complete readable extension source. No build, bundled libraries, remote executable code or additional source archive is needed. The developer deleted the previous AutoQuiz listing (formsift@formsift.local) while review was pending. This submission uses a new Gecko ID because the deleted ID is reserved. The separate Node CLI is outside the extension.
 
@@ -18,3 +18,5 @@ Optional features
 The optional web chat workflow uses clipboardWrite to copy a prompt on request. The user transfers the prompt and reply manually. MCP requires a paired companion on 127.0.0.1. Google Forms link mode allows automatic filling while connected. The experimental web companion can start a public tunnel only after the user starts a web connection. See the privacy policy for data handling.
 
 activeTab and scripting read and fill the invoked tab. Optional Google Docs access allows subsequent sections to load. Storage retains user-saved presets locally. Model output is parsed as JSON and validated against field constraints. The extension does not submit forms.
+
+Local MCP clients can use tools/setup-mcp.js from the source project. The visible form scrolls to each confirmed answer during MCP fills. No screen recording permission is used.

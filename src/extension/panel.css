@@ -54,6 +54,20 @@ summary { cursor: pointer; color: #000; font-weight: 600; }
 .chat-actions button { flex: 1; }
 button.primary:enabled { background: black; border-color: black; color: white; }
 button.primary:enabled:hover { background: #292f34; }
+#session, #formProgress { min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
+#session { padding: 10px 12px; background: #edf6f4; border-left: 3px solid #086b63; }
+#session header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 8px; color: #086b63; }
+#session.waiting { background: #fff5df; border-color: #875000; }
+#session.waiting header { color: #794600; }
+#session summary, #formProgress p { margin-top: 4px; }
+#session dl { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; margin: 6px 0 0; }
+#session dd { margin: 0; text-align: right; }
+#activity, #formProgress { font-variant-numeric: tabular-nums; }
+#formProgress { padding: 4px 0; }
+#formProgress strong { display: block; max-height: 3em; overflow: auto; }
+#checked { width: 100%; height: 10px; accent-color: #086b63; }
+#cancelMcp, #reconnect { margin-top: 8px; width: 100%; }
+#cancelMcp { color: #a02222; }
 #mcpState:empty { display: none; }
 #mcp #pair, #mcp #codexGuide, #mcp #desktopGuide { gap: 6px; }
 #otherFolder[open] { display: grid; }

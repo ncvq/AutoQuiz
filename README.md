@@ -6,17 +6,17 @@ AutoQuiz fills unanswered fields in your current browser tab and keeps existing 
 
 ## Release downloads
 
-**[Download AutoQuiz-1.7.0.zip](releases/AutoQuiz-1.7.0.zip)** for the browsers listed below. On the GitHub file page, click **Download raw file**. In a release, select that same filename under **Assets**.
+**[Download AutoQuiz-1.9.0.zip](releases/AutoQuiz-1.9.0.zip)** for the browsers listed below. On the GitHub file page, click **Download raw file**. In a release, select that same filename under **Assets**.
 
 | Download | When you need it |
 | --- | --- |
-| [AutoQuiz-1.7.0.zip](releases/AutoQuiz-1.7.0.zip) | **Start here.** The browser extension includes Local, Cloud, Answer key and MCP. |
-| [AutoQuiz-1.7.0.mcpb](releases/AutoQuiz-1.7.0.mcpb) | Optional companion for [Claude Desktop](#connect-claude-desktop). |
+| [AutoQuiz-1.9.0.zip](releases/AutoQuiz-1.9.0.zip) | **Start here.** The browser extension includes Local, Cloud, Answer key and MCP. |
+| [AutoQuiz-1.9.0.mcpb](releases/AutoQuiz-1.9.0.mcpb) | Optional companion for [Claude Desktop](#connect-claude-desktop). |
 | [Full project ZIP](https://github.com/ncvq/autoquiz/archive/refs/heads/main.zip) | Extract for the [demo](#try-the-demo), [CLI](#command-line), [Codex](#connect-codex) or [web companion](#web-mcp). Both downloads are in `releases/`. |
 
 ## Install the extension
 
-Use **AutoQuiz-1.7.0.zip** for every route below. Choose your browser first.
+Use **AutoQuiz-1.9.0.zip** for every route below. Choose your browser first.
 
 | Browser | Installation |
 | --- | --- |
@@ -31,7 +31,7 @@ Use **AutoQuiz-1.7.0.zip** for every route below. Choose your browser first.
 
 ### Chromium browsers
 
-1. Extract **AutoQuiz-1.7.0.zip** into a folder you can keep. Check that you see `manifest.json` alongside `panel.html`.
+1. Extract **AutoQuiz-1.9.0.zip** into a folder you can keep. Check that you see `manifest.json` alongside `panel.html`.
 2. Open **Manage extensions**. In Chrome or Chromium enter `chrome://extensions`, in Edge `edge://extensions`, in Brave `brave://extensions`, in [Opera or Opera GX](https://help.opera.com/en/extensions/testing/) `opera:extensions`, or in [Vivaldi](https://help.vivaldi.com/desktop/appearance-customization/extensions/) `vivaldi://extensions`.
 3. Enable **Developer mode** and click **Load unpacked**. Select the folder containing `manifest.json`. Selecting the whole project folder will give a missing manifest error.
 4. Open a form. Click **Extensions** and pin **AutoQuiz** for easy access. Click the AutoQuiz icon while the form tab is active.
@@ -41,7 +41,7 @@ Keep the extracted extension folder in place. To update, extract the updated ext
 ### Firefox and Zen
 
 1. Open `about:debugging#/runtime/this-firefox` in the address bar.
-2. Click **Load Temporary Add-on** and select **AutoQuiz-1.7.0.zip**. From source, you can also select `autoquiz-main/src/extension/manifest.json`.
+2. Click **Load Temporary Add-on** and select **AutoQuiz-1.9.0.zip**. From source, you can also select `autoquiz-main/src/extension/manifest.json`.
 3. Open a form, click **Extensions** and select **AutoQuiz**. Use the gear menu to pin it to the toolbar.
 
 **Repeat steps 1 and 2 after restarting the browser.** [Mozilla temporary installation guide](https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/)
@@ -49,7 +49,7 @@ Keep the extracted extension folder in place. To update, extract the updated ext
 ### Safari on Mac
 
 1. In **Safari → Settings → Advanced**, enable **Show features for web developers**.
-2. Under **Settings → Developer**, click **Add Temporary Extension**. Authenticate if asked and select **AutoQuiz-1.7.0.zip** or its extracted folder.
+2. Under **Settings → Developer**, click **Add Temporary Extension**. Authenticate if asked and select **AutoQuiz-1.9.0.zip** or its extracted folder.
 3. Check **Settings → Extensions** for AutoQuiz. Enable it and open the toolbar button on a web form. Allow access to the form when prompted.
 
 Safari removes temporary extensions when you quit or after 24 hours. Use an HTTPS form for testing. Safari on iPhone and iPad requires a separately packaged app. This release does not include one. [Apple’s testing instructions](https://developer.apple.com/documentation/safariservices/running-your-safari-web-extension)
@@ -81,7 +81,7 @@ Open the form in a signed-in tab and click **AutoQuiz**. Choose one tab in the p
 | **Cloud** | A [provider API key](#cloud-providers-and-presets) | Pick the provider and model, paste the matching key, click **Fill unanswered fields** and allow access to that service. |
 | **Answer key** | [A JSON file](#fill-with-your-own-answers) | Choose **JSON file**, import your file, reopen the popup and click **Fill unanswered fields**. **Remove** clears the saved copy. |
 | **Answer key** | [A web chat](#web-chat) | Choose ChatGPT, Claude or another chat, copy the prompt, paste the reply back and choose **Review answers → Apply answers**. |
-| **MCP** | [Codex](#connect-codex), [Claude Desktop](#connect-claude-desktop) or an [experimental web connector](#web-mcp) | Choose the assistant, pair it using the [setup guide](#find-your-mcp-setup), then connect and ask it to fill the form. |
+| **MCP** | [Antigravity, Cursor and other local clients](#watch-a-local-assistant-fill-a-form), [Codex](#connect-codex), [Claude Desktop](#connect-claude-desktop) or an [experimental web connector](#web-mcp) | Choose the assistant, pair it using the [setup guide](#find-your-mcp-setup), then connect and ask it to fill the form. |
 
 **During a fill** you can close the popup and reopen it on the same tab to check progress. **Cancel** stops further updates and keeps completed answers. An update already underway may finish.
 
@@ -160,9 +160,15 @@ Save, run `sudo systemctl restart ollama.service`, and retry Local. The origin c
 
 ### Find your MCP setup
 
-For **Claude Desktop**, open [AutoQuiz-1.7.0.mcpb](releases/AutoQuiz-1.7.0.mcpb) in the extracted project’s `releases/` folder and [follow the desktop instructions](#connect-claude-desktop). You can skip the terminal.
+**Upgrading to 1.9.0?** Update the extension and companion together. Restart Codex using the updated project folder, reinstall the Claude Desktop MCPB, or restart the web companion from the updated folder. If you moved the project, rerun Codex setup.
 
-For **Codex, Claude Web or ChatGPT Web**, install [Node.js](https://nodejs.org/) 22.12 or newer. Codex also needs the Codex CLI.
+Each bridge accepts one browser at a time. Use **Stop sharing** before switching browsers. After an unexpected closure, allow at least 20 seconds for the previous session to expire. If port 39481 is busy, quit the other desktop client.
+
+If the local connection drops while waiting for commands, AutoQuiz retries after 1, 2, 4 and 8 seconds. Choose **Reconnect now** during the countdown to retry immediately. **Stop sharing** cancels retries. Interrupted fills stop and keep answers already applied. Check the form before requesting another fill. If retries fail, reconnect from the popup.
+
+For **Claude Desktop**, open [AutoQuiz-1.9.0.mcpb](releases/AutoQuiz-1.9.0.mcpb) in the extracted project’s `releases/` folder and [follow the desktop instructions](#connect-claude-desktop). You can skip the terminal.
+
+For **all other MCP clients**, install [Node.js](https://nodejs.org/) 22.12 or newer. Codex and Claude Code require their respective CLIs. For Antigravity, Cursor and other desktop clients, see [local setup](#watch-a-local-assistant-fill-a-form).
 
 1. Download the [repository ZIP](https://github.com/ncvq/autoquiz/archive/refs/heads/main.zip) once. Extract it into **Downloads**. Look for **autoquiz-main** and check that it contains `package.json`, `tools/web-companion.js` and `tools/setup-codex.js`. Keep this folder.
 2. Open **AutoQuiz → MCP**, choose your assistant and click **Copy**. The command starts with `cd`, which opens the AutoQuiz folder for you.
@@ -216,6 +222,14 @@ This experimental connector runs on your computer. It uses a temporary public HT
 
 **For developers.** Run `node tools/web-companion.js` from source. The remote server uses JSON responses over Streamable HTTP and supports only status, Google Forms scans and validated answers tied to a single scan. CLI browsing and provider credentials stay outside the web connector.
 
+### Monitor an MCP session
+
+**Bridge connected** means AutoQuiz can reach the local companion. For web sessions, wait for **Assistant connected** after signing in. The popup shows the remaining authorization time. Expand **Connection details** to check the browser, local address and time since the last bridge response. An idle poll can take 25 seconds.
+
+Open **MCP** from any tab to see the shared form. The progress bar counts questions checked in the current section. The fill count tracks answers actually applied across sections visited so far. A question can be checked and left blank. Link mode also shows the section count when available.
+
+**Cancel fill** stops the current job and keeps the connection open. Return to the shared tab to approve or decline pending answers. **Stop sharing** ends the connection and cancels pending work. Review any answers already filled before submitting.
+
 ### Local MCP
 
 Install the browser extension above and follow the setup for [Claude Desktop](#connect-claude-desktop) or [Codex](#connect-codex). You need only one local client running on port 39481. In the extension, pick **MCP**, choose your client and paste the private pairing code. Keep it out of chats and screenshots.
@@ -230,7 +244,7 @@ While connected, the assistant can open and fill Google Forms links without anot
 
 ### Connect Claude Desktop
 
-Open **AutoQuiz-1.7.0.mcpb** in Claude Desktop. In the AutoQuiz popup choose **MCP → Claude Desktop → Copy new pairing code**. Paste the same code into the Claude Desktop extension setting and the AutoQuiz popup. Enable the companion and choose your access mode.
+Open **AutoQuiz-1.9.0.mcpb** in Claude Desktop. In the AutoQuiz popup choose **MCP → Claude Desktop → Copy new pairing code**. Paste the same code into the Claude Desktop extension setting and the AutoQuiz popup. Enable the companion and choose your access mode.
 
 ### Connect Codex
 
@@ -252,9 +266,33 @@ Setup registers this folder’s `mcp.js` in Codex. Keep the folder in place. Res
 
 **Graphical alternative.** From the project source folder, open **tools/AutoQuiz Setup.pyw** with Python 3 and Tk. Choose **Set up Codex** and **Copy private code**. Keep the extracted folder in place for this option.
 
+### Watch a local assistant fill a form
+
+Run the assistant and browser on the same computer. Use the local agent or editor session so the server can reach your browser. A cloud worker, SSH host or isolated container has its own loopback address.
+
+1. In **AutoQuiz → MCP**, select your assistant and run the copied command from [the setup guide](#find-your-mcp-setup). The commands below assume you are already in the extracted AutoQuiz folder.
+2. Follow the setup output and enable **autoquiz** in the client. If a settings file already exists, setup leaves it untouched. Merge just the printed **autoquiz** entry into the existing group. Keep the folder in place.
+3. Paste the complete private pairing code, including the port and dot, into **AutoQuiz → MCP**. Never paste it into chat. Grant the extension local access.
+4. Choose **Google Forms links** to let the assistant open a respondent link and fill it automatically, or **This tab** to approve answers in the popup before each section. Keep your form tab visible. AutoQuiz scrolls each confirmed answer into view and pauses briefly. Background tabs skip the scrolling and pause.
+5. Ask the assistant to use AutoQuiz. Review the result yourself. Only you submit the form.
+
+| Client | Setup command | Where to enable it |
+| --- | --- | --- |
+| [Google Antigravity](https://antigravity.google/docs/mcp/) | `node tools/setup-mcp.js antigravity` | App, IDE or CLI user config at `~/.gemini/config/mcp_config.json`. Check MCP Servers or run `agy mcp list`. |
+| [Cursor](https://cursor.com/docs/context/mcp) | `node tools/setup-mcp.js cursor` | Global `~/.cursor/mcp.json`. Check MCP settings in the local editor. |
+| [VS Code](https://code.visualstudio.com/docs/agents/reference/mcp-configuration) | `node tools/setup-mcp.js vscode` | Add the printed entry to `servers` in the editor's user MCP configuration. Start the server in VS Code. |
+| Claude Code | `node tools/setup-mcp.js claude-code` | Registers in user scope through the Claude CLI. Check with `claude mcp get autoquiz`. |
+| Other local stdio client | `node tools/setup-mcp.js other` | Use the printed `mcpServers` configuration or copy its executable and argument list into your client's local server settings. |
+
+Try this request in shared-tab mode.
+
+> Use AutoQuiz to scan my shared browser tab, propose answers, and wait for my approval. Check the fill status afterward. Leave submission to me.
+
+These profiles use different ports (39484–39488) and separate private files under `~/.autoquiz/`. Only one assistant at a time shares the extension. Choose **Stop sharing** before switching. Removing the **autoquiz** entry in the client stops it launching the server. The integration uses form controls in the shared browser and grants no screen capture or general desktop access.
+
 ### Other local clients
 
-Configure your client to launch `node /absolute/path/to/mcp.js --pair-file /absolute/path/to/private-code-file --bridge-port 39481`. Use a private text file with a long random code. Alternatively set `AUTOQUIZ_MCP_TOKEN` in the server environment. Change the port under **Advanced settings** if needed. The HTTP address is only for extension pairing. The client communicates over stdio. Use `--no-bridge` for CLI-only operation. The protocol uses `firefox` for the connected extension on every browser, including Chromium.
+For advanced setups with the optional separate Chromium driver, configure your client to launch `node /absolute/path/to/mcp.js --pair-file /absolute/path/to/private-code-file --bridge-port 39481`. Use a private text file with a long random code. Alternatively set `AUTOQUIZ_MCP_TOKEN` in the server environment. Change the port under **Advanced settings** if needed. The HTTP address is only for extension pairing. The client communicates over stdio. Use `--no-bridge` for CLI-only operation. The protocol uses `firefox` for the connected extension on every browser, including Chromium.
 
 - `autoquiz_status` reports connection, shared tab and latest MCP job status under `firefox.tab.status`, plus Chromium status.
 - `autoquiz_scan` reads unanswered questions. With `target: "firefox"`, set `exportAll: true` for all Google Forms sections.

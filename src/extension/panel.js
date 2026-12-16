@@ -152,18 +152,78 @@ document.querySelector('#folderHelp').textContent = os === 'win'
   ? 'Copy the shorter command below. In File Explorer, open the AutoQuiz folder containing package.json. Click the address bar, type powershell and press Enter. Paste with Ctrl+V and press Enter.'
   : 'Copy the shorter command below. Find the AutoQuiz folder containing package.json. In Terminal, type cd followed by a space, drag that folder into Terminal and press Enter. Then paste the command and press Enter.';
 
+const browserInfo = await browser.runtime.getBrowserInfo?.();
+document.querySelector('#browserName').textContent = browserInfo?.name ||
+  (location.protocol === 'safari-web-extension:' ? 'Safari' : location.protocol === 'moz-extension:' ? 'Firefox family' : 'Chromium family');
+const reconnect = document.querySelector('#reconnect');
+const cancelMcp = document.querySelector('#cancelMcp');
+reconnect.addEventListener('click', async () => {
+  reconnect.disabled = true;
+  try {
+    await sendMessage({ type: 'mcp-reconnect' });
+    await refresh();
+  } catch (error) { showError(error); }
+});
+cancelMcp.addEventListener('click', async () => {
+  cancelMcp.disabled = true;
+  try {
+    await sendMessage({ type: 'mcp-cancel', id: mcp.job.id });
+    await refresh();
+  } catch (error) { showError(error); }
+});
+
+function showSession() {
+  const session = document.querySelector('#session');
+  session.hidden = !mcp.connected;
+  const progress = document.querySelector('#formProgress');
+  const fill = mcp.job;
+  progress.hidden = !mcp.connected || !(mcp.title || fill);
+  if (!mcp.connected) return;
+  session.classList.toggle('waiting', Boolean(mcp.retrying));
+  document.querySelector('#bridgeState').textContent = mcp.retrying ? 'Reconnecting…' : 'Bridge connected';
+  document.querySelector('#activity').textContent = mcp.retryAt
+    ? `Retry in ${Math.max(0, Math.ceil((mcp.retryAt - Date.now()) / 1000))}s`
+    : mcp.web?.authorized ? `${Math.max(0, Math.ceil((mcp.web.expires - Date.now()) / 60000))} min left` : '';
+  document.querySelector('#access').textContent = mcp.links ? 'Google Forms links · Automatic fill' : 'Shared tab · Review each section';
+  document.querySelector('#bridgeAddress').textContent = mcp.url || 'Unavailable';
+  document.querySelector('#lastResponse').textContent = mcp.lastResponse
+    ? `${Math.max(0, Math.floor((Date.now() - mcp.lastResponse) / 1000))}s ago` : 'Waiting';
+  reconnect.hidden = !mcp.retrying;
+  reconnect.disabled = !mcp.retryAt;
+  if (progress.hidden) return;
+  document.querySelector('#formTitle').textContent = mcp.title || 'Shared form';
+  const section = fill?.section ? `Section ${fill.section}${fill.sections ? ' of ' + fill.sections : ''}` : 'Current section';
+  document.querySelector('#sectionCount').textContent = fill?.sectionTotal
+    ? `${section} · ${fill.checked} of ${fill.sectionTotal} checked` : '';
+  const bar = document.querySelector('#checked');
+  bar.hidden = !fill?.sectionTotal;
+  if (!bar.hidden) {
+    bar.max = fill.sectionTotal;
+    bar.value = fill.checked;
+  }
+  document.querySelector('#fillCount').textContent = fill?.total != null
+    ? `${fill.filled} of ${fill.total} detected questions filled` : '';
+  cancelMcp.hidden = !fill?.running || Boolean(mcp.review && mcp.tabId === tabId);
+  cancelMcp.disabled = Boolean(fill?.cancelling);
+}
+
 function showMcp() {
+  showSession();
   assistant.disabled = mcp.connected || mcp.connecting;
   document.querySelector('#pair').hidden = mcp.connected;
   if (mcp.connected) scope.value = mcp.links ? "links" : "tab";
   const remote = isRemote();
   const links = remote || (mcp.connected ? mcp.links : scope.value === 'links');
   for (const id of ['advancedBridge', 'scopeLabel', 'scope']) document.getElementById(id).hidden = remote;
-  document.querySelector('#setupTitle').textContent = remote ? '1. Run the web companion' : '1. Set up Codex once';
+  const local = !remote && !['codex', 'desktop'].includes(assistant.value);
+  const name = assistant.value === 'other' ? 'your local client' : assistant.selectedOptions[0].textContent;
+  document.querySelector('#setupTitle').textContent = remote ? '1. Run the web companion' : `1. Set up ${name}`;
   document.querySelector('#setupHelp').textContent = remote
     ? 'Requires Node.js 22.12+. Keep the terminal open.'
+    : local ? 'Requires Node.js 22.12+. Follow the terminal instructions, enable autoquiz in your client and keep this folder in place.'
     : 'Requires Node.js 22.12+ and Codex CLI. Restart Codex after setup and keep the folder in place.';
-  const launch = remote ? 'node tools/web-companion.js' : 'node tools/setup-codex.js';
+  const launch = remote ? 'node tools/web-companion.js'
+    : local ? `node tools/setup-mcp.js ${assistant.value}` : 'node tools/setup-codex.js';
   document.querySelector('#launchCommand').textContent = launch;
   document.querySelector('#setupCommand').textContent = os === 'win'
     ? `cd "$HOME/Downloads/autoquiz-main"; if ($?) { ${launch} }`
@@ -180,11 +240,14 @@ function showMcp() {
   mcpToggle.disabled = mcp.connecting;
   mcpToggle.textContent = mcp.connected ? 'Stop sharing' : mcp.connecting ? 'Connecting…' : remote ? 'Start web connection' : links ? 'Connect for automatic filling' : 'Share this form';
   next.disabled = mcp.connected && form.elements.mode.value === 'mcp';
-  mcpState.textContent = mcp.connected
-    ? links ? 'Connected. Ask your assistant “Use AutoQuiz to answer this form” and include the Google Forms link. Check the filled tab before submitting.'
-    : `Sharing “${mcp.title}”. Ask your assistant to scan and answer it. Return to this tab when the toolbar shows ! to review.`
-    : mcp.error || '';
-  showConnector(mcp.web);
+  mcpState.textContent = mcp.error ? 'Disconnected. ' + mcp.error : '';
+  showConnector(mcp.retrying ? null : mcp.web);
+  if (mcp.connected && !mcp.web) {
+    mcpState.textContent = mcp.job ? '' : !links ? 'Ask your assistant to scan this tab. Return here to approve answers.'
+      : mcp.tabId ? 'Scan complete. Waiting for answers.' : 'Send your assistant a Google Forms link to begin.';
+  }
+  if (mcp.job?.running && !mcp.review && !mcp.web) mcpState.textContent = 'Keep the form tab visible to watch each answer.';
+  if (mcp.retrying) mcpState.textContent = 'Restart the local companion if needed. Check any answers already filled.';
   const review = document.querySelector('#review');
   const pending = mcp.tabId === tabId && mcp.review;
   review.hidden = !pending;
@@ -221,6 +284,7 @@ scope.addEventListener('change', showMcp);
 const isRemote = () => ['claude', 'chatgpt'].includes(assistant.value);
 function showConnector(web) {
   document.querySelector('#connector').hidden = web?.phase !== 'ready';
+  document.querySelector('#connectorSetup').hidden = Boolean(web?.authorized);
   if (web?.phase !== 'ready') document.querySelector('#connectorUrl').textContent = '';
   if (!web) return;
   if (web.phase !== 'ready') {
@@ -232,10 +296,8 @@ function showConnector(web) {
   }
   const claude = web.provider === 'claude';
   const name = claude ? 'Claude' : 'ChatGPT';
-  document.querySelector('#connectorTitle').textContent = web.authorized ? name + ' authorized' : '3. Add AutoQuiz in ' + name;
-  document.querySelector('#connectorHelp').textContent = web.authorized
-    ? 'Use AutoQuiz to answer this form: [Google Forms link]'
-    : (claude ? 'Customize → Connectors → Add → Custom → Web. Choose OAuth and automatic registration.'
+  document.querySelector('#connectorTitle').textContent = '3. Add AutoQuiz in ' + name;
+  document.querySelector('#connectorHelp').textContent = (claude ? 'Customize → Connectors → Add → Custom → Web. Choose OAuth and automatic registration.'
       : 'In a supported workspace, create an MCP connection with OAuth in plugin settings.')
       + ' Paste the URL below. On the AutoQuiz sign-in page, check the hostname and enter the one-time code. Never paste codes in chat.';
   document.querySelector('#connectorUrl').textContent = web.url;
@@ -292,6 +354,8 @@ async function prepareChat() {
 }
 
 assistant.addEventListener('change', () => {
+  mcpToken.value = '';
+  mcpUrl.value = 'http://127.0.0.1:39481';
   localError = false;
   showSource();
   showJob();
@@ -387,14 +451,20 @@ document.querySelector('#newCode').addEventListener('click', async () => {
 });
 
 function showJob() {
-  if (job?.running || !localError) status.textContent = job?.message || 'Ready. Review answers before submitting.';
   const busy = starting || Boolean(job?.running);
   const mode = form.elements.mode.value;
+  const sharing = mode === 'mcp' && mcp.connected;
+  const visibleJob = sharing ? mcp.job : job;
+  if (visibleJob?.running || !localError) {
+    const message = visibleJob?.message || (sharing ? 'Submission stays manual.' : 'Ready. Review answers before submitting.');
+    if (status.textContent !== message) status.textContent = message;
+  }
   button.hidden = mode === 'mcp' || usingChat();
   button.disabled = busy || button.hidden || (mode === 'file' && !answerFile);
-  cancel.hidden = !job?.running || Boolean(mcp.review && mcp.tabId === tabId);
+  cancel.hidden = !job?.running || (mcp.tabId === tabId && (mcp.review || (sharing && mcp.job?.running)));
   cancel.disabled = Boolean(job?.cancelling);
-  form.querySelector('fieldset').disabled = busy;
+  form.querySelector('fieldset').disabled = busy && !sharing;
+  for (const option of form.elements.mode) option.disabled = busy && sharing;
 }
 
 cancel.addEventListener('click', async () => {
@@ -510,17 +580,19 @@ mcpToggle.addEventListener('click', async () => {
     }
     const pairing = mcpToken.value.trim();
     const webCode = isRemote() && /^(\d{1,5})\.([0-9a-f]{64})$/.exec(pairing);
+    const localCode = !isRemote() && /^(\d{1,5})\.([\w-]{24})$/.exec(pairing);
+    const paired = webCode || localCode;
     if (isRemote() && !webCode) throw new Error('Paste the full pairing code printed by the web companion.');
     let parsed;
     try {
-      parsed = new URL(webCode ? 'http://127.0.0.1:' + webCode[1] : mcpUrl.value.trim());
+      parsed = new URL(paired ? 'http://127.0.0.1:' + paired[1] : mcpUrl.value.trim());
     } catch {
       throw new Error('Enter a valid local MCP bridge URL (http://127.0.0.1:PORT).');
     }
     if (parsed.protocol !== 'http:' || parsed.hostname !== '127.0.0.1') {
       throw new Error('MCP bridge URL must use http://127.0.0.1.');
     }
-    const token = webCode ? webCode[2] : pairing;
+    const token = paired ? paired[2] : pairing;
     if (!token) throw new Error('Paste your pairing code first.');
     const granted = await requestAccess({
       origins: ['http://127.0.0.1/*', ...(isRemote() || scope.value === 'links' || (googleForm && next.checked) ? ['https://docs.google.com/*'] : [])],

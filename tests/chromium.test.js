@@ -44,4 +44,15 @@ test('Chromium extension imports an answer key and fills the active tab', async 
   await page.waitForFunction(() => document.querySelector('#files').value === 'png');
   assert.match(await page.locator('#hashing').inputValue(), /digest/);
   assert.deepEqual(await page.locator(':checked').evaluateAll(items => items.map(i => i.value)), ['https', 'python', 'rust', 'png']);
+
+  // Exercise the same scan and recheck round trip as MCP using the activeTab grant.
+  await page.reload();
+  await reopened.evaluate(async () => {
+    const [{ id: tabId, url }] = await chrome.tabs.query({ active: true, currentWindow: true });
+    const questions = await chrome.runtime.sendMessage({ type: 'web-scan', tabId, url });
+    const index = questions.findIndex(q => q.type === 'radio');
+    await chrome.runtime.sendMessage({ type: 'start', mode: 'web', tabId, url, questions, answers: [[index, [1]]] });
+  });
+  await reopened.getByText(/Filled 1 of 4/).waitFor();
+  assert.equal(await page.locator('input[value=https]').isChecked(), true);
 });

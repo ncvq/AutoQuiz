@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "autoquiz",
   "display_name": "AutoQuiz",
-  "version": "1.7.0",
+  "version": "1.9.0",
   "description": "Open and fill Google Forms links in your browser, or review answers on a shared tab.",
   "author": { "name": "AutoQuiz contributors" },
   "server": {

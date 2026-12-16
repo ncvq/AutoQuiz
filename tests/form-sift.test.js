@@ -909,7 +909,10 @@ test('exports all Google Forms sections and retains imported answer keys across 
   const replacement = await openImporter('Replace JSON file');
   await upload(replacement, 'invalid.json', '{');
   assert.match(await replacement.getByRole('status').textContent(), /Choose a valid JSON/);
-  await replacement.getByRole('button', { name: 'Cancel' }).click();
+  await Promise.all([
+    replacement.waitForEvent('close'),
+    replacement.getByRole('button', { name: 'Cancel' }).click({ noWaitAfter: true }),
+  ]);
   await popup.reload();
   await popup.getByText(download.suggestedFilename(), { exact: true }).waitFor();
   await fill.click();
@@ -928,11 +931,11 @@ test('exports all Google Forms sections and retains imported answer keys across 
 
 test('MCP popup shares one form, previews answers after reopening and waits for approval', async t => {
   const { createBridge } = await import('../mcp.js');
-  const bridge = await createBridge({ port: 0 });
+  const bridge = await createBridge({ port: 0, token: 'x'.repeat(24) });
   const browser = await chromium.launch({ executablePath: process.env.FORM_SIFT_CHROMIUM });
   const page = await browser.newPage();
   await page.route('https://form.test/', route => route.fulfill({ contentType: 'text/html',
-    body: '<form><label>City <input id="city"></label><button>Submit</button></form>' }));
+    body: '<form style="margin-top:1600px"><label>City <input id="city"></label><button>Submit</button></form>' }));
   await page.goto('https://form.test/');
   const run = await extensionRunner(t, page);
   const popup = await browser.newPage({ viewport: { width: 432, height: 600 } });
@@ -954,10 +957,9 @@ test('MCP popup shares one form, previews answers after reopening and waits for 
     };
   }, page.url());
   await popup.goto('https://popup.test/panel.html');
+  await popup.selectOption('#assistant', 'cursor');
   await popup.selectOption('#scope', 'tab');
-  await popup.getByText('Advanced settings').click();
-  await popup.fill('#mcpUrl', bridge.url);
-  await popup.fill('#mcpToken', bridge.token);
+  await popup.fill('#mcpToken', new URL(bridge.url).port + '.' + bridge.token);
   await popup.getByText('Share this form', { exact: true }).click();
   await popup.getByText('Stop sharing').waitFor();
   assert.equal(await popup.inputValue('#mcpToken'), '');
@@ -965,10 +967,17 @@ test('MCP popup shares one form, previews answers after reopening and waits for 
   assert.equal((await bridge.call('fill', { answers: { City: 'Manila' } })).pending, true);
   await popup.reload();
   await popup.getByText('Manila', { exact: true }).waitFor();
+  assert.equal(await popup.textContent('#bridgeState'), 'Bridge connected');
+  assert.equal(await popup.textContent('#bridgeAddress'), bridge.url);
+  assert.equal(await popup.textContent('#formTitle'), 'Demo');
+  assert.equal(await popup.textContent('#fillCount'), '0 of 1 detected questions filled');
+  assert.equal(await popup.isEnabled('#mcpToggle'), true);
+  assert.equal(await popup.isVisible('#cancelMcp'), false);
   assert.equal(await page.inputValue('#city'), '');
   await popup.click('#approve');
   await page.waitForFunction(() => document.querySelector('#city').value === 'Manila', null, { timeout: 5000 });
   await popup.getByText(/Filled 1 of 1/).waitFor();
+  assert.ok(await page.evaluate(() => scrollY > 0 && city.getBoundingClientRect().bottom <= innerHeight));
   await popup.getByText('Stop sharing').click();
   await popup.getByText('Share this form', { exact: true }).waitFor();
   assert.equal(bridge.isConnected(), false);
@@ -1029,6 +1038,11 @@ test('Manual web chat replaces stale clipboard text, opens Claude and reviews a 
   await popup.click('#otherFolder summary');
   await popup.click('#copyLaunch');
   await popup.waitForFunction(async () => await navigator.clipboard.readText() === 'node tools/setup-codex.js');
+  for (const client of ['cursor', 'antigravity', 'vscode', 'claude-code', 'other']) {
+    await popup.selectOption('#assistant', client);
+    assert.equal(await popup.textContent('#setupCommand'), cd + 'node tools/setup-mcp.js ' + client);
+    assert.ok(await popup.isVisible('#scope'));
+  }
   for (const client of ['chatgpt', 'claude']) {
     await popup.selectOption('#assistant', client);
     assert.equal(await popup.textContent('#setupCommand'), cd + 'node tools/web-companion.js');
@@ -1127,6 +1141,12 @@ test('MCP link mode opens the requested form, fills both sections without prompt
     status = (await bridge.call('tab-info')).status;
   } while (status.running && Date.now() < deadline);
   assert.equal(status.filled, 2, status.message);
+  const { mcp } = await run.send({ type: 'mcp-status' });
+  assert.equal(mcp.job.section, 2);
+  assert.equal(mcp.job.sections, 2);
+  assert.equal(mcp.job.checked, 1);
+  assert.equal(mcp.job.filled, 2);
+  assert.equal(mcp.job.scanId, undefined);
   assert.equal(await page.evaluate(() => sessionStorage.first), 'Manila');
   assert.equal(await page.inputValue('#city'), 'Tokyo');
   assert.equal(await page.locator('body').getAttribute('data-submitted'), null);
@@ -1152,6 +1172,14 @@ test('web connector popup uses the separate web port and distinguishes tunnel re
             provider: msg.webProvider, phase: 'ready', url: 'https://demo.trycloudflare.com/mcp', pin: 'private' } };
         }
         if (msg.type === 'mcp-disconnect') window.connection = { connected: false };
+        if (msg.type === 'mcp-cancel') {
+          window.cancelled = msg.id;
+          window.connection.job.running = false;
+        }
+        if (msg.type === 'mcp-reconnect') {
+          window.connection.retrying = false;
+          window.connection.retryAt = null;
+        }
         return { mcp: window.connection };
       } },
     };
@@ -1175,6 +1203,21 @@ test('web connector popup uses the separate web port and distinguishes tunnel re
   }));
   await popup.getByText(/Assistant connected/).waitFor();
   assert.equal(await popup.locator('#copyPin').isVisible(), false);
+  assert.match(await popup.textContent('#activity'), /min left/);
+  await popup.setViewportSize({ width: 320, height: 600 });
+  await popup.evaluate(() => Object.assign(window.connection, {
+    lastResponse: Date.now(), tabId: 42, title: 'Long'.repeat(80),
+    job: { id: 'other-tab', running: true, section: 2, sections: 4, checked: 3, sectionTotal: 8, filled: 6, total: 14 },
+  }));
+  await popup.getByText('Section 2 of 4 · 3 of 8 checked').waitFor();
+  await popup.locator('#session summary').click();
+  assert.equal(await popup.evaluate(() => document.documentElement.scrollWidth), 320);
+  assert.equal(await popup.locator('#checked').evaluate(bar => bar.position), 3 / 8);
+  await popup.click('#cancelMcp');
+  assert.equal(await popup.evaluate(() => window.cancelled), 'other-tab');
+  await popup.evaluate(() => Object.assign(window.connection, { retrying: true, retryAt: Date.now() + 8000 }));
+  await popup.click('#reconnect');
+  await popup.getByText('Bridge connected').waitFor();
   await popup.click('#mcpToggle');
   await popup.getByText('Start web connection').waitFor();
   assert.equal(await popup.locator('#connector').isVisible(), false);

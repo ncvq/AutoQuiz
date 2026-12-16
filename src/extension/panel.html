@@ -86,6 +86,11 @@
           <option value="chatgpt">ChatGPT Web</option>
           <option value="codex">Codex</option>
           <option value="desktop">Claude Desktop</option>
+          <option value="antigravity">Google Antigravity</option>
+          <option value="cursor">Cursor</option>
+          <option value="vscode">VS Code</option>
+          <option value="claude-code">Claude Code</option>
+          <option value="other">Other local MCP client</option>
         </select>
         <div id="localMcp">
           <div id="pair">
@@ -125,14 +130,36 @@
             </select>
             <p id="scopeNote"></p>
           </div>
+          <section id="session" hidden aria-label="MCP session">
+            <header><strong id="bridgeState"></strong><span id="activity"></span></header>
+            <p id="access"></p>
+            <details>
+              <summary>Connection details</summary>
+              <dl>
+                <dt>Browser</dt><dd id="browserName"></dd>
+                <dt>Local bridge</dt><dd id="bridgeAddress"></dd>
+                <dt>Last response</dt><dd id="lastResponse"></dd>
+              </dl>
+            </details>
+            <button type="button" id="reconnect" hidden>Reconnect now</button>
+          </section>
+          <section id="formProgress" hidden aria-label="Shared form">
+            <strong id="formTitle" dir="auto"></strong>
+            <p id="sectionCount"></p>
+            <progress id="checked" aria-label="Questions checked in this section"></progress>
+            <p id="fillCount"></p>
+            <button type="button" id="cancelMcp" hidden>Cancel fill</button>
+          </section>
           <div id="connector" hidden>
-            <strong id="connectorTitle">3. Add a connector</strong>
-            <p id="connectorHelp"></p>
-            <div class="command">
-              <code id="connectorUrl"></code>
-              <button type="button" id="copyUrl">Copy URL</button>
+            <div id="connectorSetup">
+              <strong id="connectorTitle">3. Add a connector</strong>
+              <p id="connectorHelp"></p>
+              <div class="command">
+                <code id="connectorUrl"></code>
+                <button type="button" id="copyUrl">Copy URL</button>
+              </div>
+              <button type="button" id="copyPin">Copy one-time sign-in code</button>
             </div>
-            <button type="button" id="copyPin">Copy one-time sign-in code</button>
             <button type="button" id="openProvider">Open assistant</button>
           </div>
           <p id="mcpState"></p>

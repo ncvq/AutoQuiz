@@ -96,7 +96,7 @@ export async function readJsonBody(req) {
 export async function createBridge({ port = DEFAULT_PORT, explicitPort = false, token, tunnel } = {}) {
   const secret = token?.trim() || randomBytes(32).toString('hex');
   const tokenBuffer = Buffer.from(secret, 'utf8');
-  // shortcut: single browser bridge client and single queued command stream; add client IDs if multiple browser profiles connect simultaneously.
+  let owner = null;
   const queue = [];
   const inFlight = new Map();
   let waiter = null;
@@ -145,6 +145,24 @@ export async function createBridge({ port = DEFAULT_PORT, explicitPort = false, 
       return;
     }
     const url = new URL(req.url, 'http://127.0.0.1');
+    const session = req.headers['x-autoquiz-session'];
+    if (req.method === 'GET' && url.pathname === '/ping') {
+      if (session) {
+        if (owner && owner !== session) {
+          // Allow a dropped poll to reconnect before another browser takes over.
+          if (waiter || inFlight.size || Date.now() - lastSeen < 20_000) {
+            return sendJson(res, 409, { error: 'Another browser is sharing.' });
+          }
+          tunnel?.stop();
+        }
+        owner = session;
+        lastSeen = Date.now();
+      }
+      return sendJson(res, 200, { ok: true, name: 'autoquiz-mcp', sessions: true });
+    }
+    if (!owner || session !== owner) {
+      return sendJson(res, 409, { error: 'Connect a browser session first.' });
+    }
     if (tunnel && req.method === 'POST' && ['/start/claude', '/start/chatgpt'].includes(url.pathname)) {
       tunnel.start(url.pathname.split('/').pop());
       sendJson(res, 200, tunnel.status());
@@ -152,11 +170,6 @@ export async function createBridge({ port = DEFAULT_PORT, explicitPort = false, 
     }
     if (tunnel && req.method === 'GET' && url.pathname === '/web-status') {
       sendJson(res, 200, tunnel.status());
-      return;
-    }
-    if (req.method === 'GET' && url.pathname === '/ping') {
-      lastSeen = Date.now();
-      sendJson(res, 200, { ok: true, name: 'autoquiz-mcp' });
       return;
     }
     if (req.method === 'GET' && url.pathname === '/poll') {
@@ -168,6 +181,7 @@ export async function createBridge({ port = DEFAULT_PORT, explicitPort = false, 
       clearWaiter();
       const timer = setTimeout(() => {
         if (waiter?.res === res) {
+          lastSeen = Date.now();
           waiter = null;
           if (!res.writableEnded) res.writeHead(204).end();
         }
@@ -176,6 +190,7 @@ export async function createBridge({ port = DEFAULT_PORT, explicitPort = false, 
       const cleanup = () => {
         if (waiter?.res === res) {
           clearTimeout(timer);
+          lastSeen = Date.now();
           waiter = null;
         }
       };
@@ -186,9 +201,9 @@ export async function createBridge({ port = DEFAULT_PORT, explicitPort = false, 
     if (req.method === 'POST' && url.pathname === '/result') {
       try {
         const body = await readJsonBody(req);
-        lastSeen = Date.now();
         const entry = inFlight.get(body?.id);
-        if (entry) {
+        if (entry && owner === session) {
+          lastSeen = Date.now();
           clearTimeout(entry.timer);
           inFlight.delete(body.id);
           if (body.ok) entry.resolve(body.result);
@@ -202,6 +217,7 @@ export async function createBridge({ port = DEFAULT_PORT, explicitPort = false, 
     }
     if (req.method === 'POST' && url.pathname === '/disconnect') {
       tunnel?.stop();
+      owner = null;
       lastSeen = 0;
       clearWaiter();
       rejectPending('Extension MCP bridge disconnected.');
@@ -219,6 +235,9 @@ export async function createBridge({ port = DEFAULT_PORT, explicitPort = false, 
         return;
       }
       server.off('error', onError);
+      if (error.code === 'EADDRINUSE') {
+        error.message = `AutoQuiz port ${port} is already in use. Stop the other desktop client or choose a different bridge port in both the server and extension.`;
+      }
       reject(error);
     };
     server.on('error', onError);
@@ -265,6 +284,7 @@ export async function createBridge({ port = DEFAULT_PORT, explicitPort = false, 
     },
     async close() {
       tunnel?.stop();
+      owner = null;
       lastSeen = 0;
       clearWaiter();
       rejectPending('MCP bridge closed.');
@@ -292,7 +312,16 @@ function validateCliUrl(raw) {
  * Lazily launch and reuse a single Playwright Chromium page for CLI MCP calls.
  */
 export function createCliDriver() {
-  // shortcut: single CLI Chromium browser/page session; add a session map if concurrent CLI forms are needed.
+  let busy = false;
+  const exclusive = operation => async options => {
+    if (busy) throw new Error('CLI browser is busy. Wait for the current scan or fill to finish.');
+    busy = true;
+    try {
+      return await operation(options);
+    } finally {
+      busy = false;
+    }
+  };
   let browser = null;
   let page = null;
 
@@ -327,18 +356,18 @@ export function createCliDriver() {
       const open = Boolean(page && !page.isClosed());
       return { open, url: open ? page.url() : null };
     },
-    async scan({ url, selector, language } = {}) {
+    scan: exclusive(async ({ url, selector, language } = {}) => {
       const active = await ensurePage(url, selector);
       const result = await scanForm(active, { selector, language });
       return { target: 'cli', url: active.url(), ...result };
-    },
-    async fill({ url, answers, model, provider, endpoint, selector, language } = {}) {
+    }),
+    fill: exclusive(async ({ url, answers, model, provider, endpoint, selector, language } = {}) => {
       if (answers !== undefined) indexAnswers(answers);
       else validateModelOptions({ model, provider, endpoint });
       const active = await ensurePage(url, selector);
       const result = await fillForm(active, { answers, model, provider, endpoint, language, selector });
       return { target: 'cli', url: active.url(), ...result };
-    },
+    }),
     async close() {
       if (browser?.isConnected()) await browser.close();
       browser = null;
@@ -401,13 +430,21 @@ export function createRpcHandler({
       if (name === 'autoquiz_fill' && (!args.scanId || !args.answers)) throw new Error('Supply scanId and answers.');
     }
     if (name === 'autoquiz_status') {
-      const firefoxConnected = Boolean(bridge?.isConnected());
-      const tab = firefoxConnected ? await bridge.call('tab-info').catch(() => null) : null;
-      if (web) return { connected: firefoxConnected, status: tab?.status ?? null };
+      let tab = null;
+      let error;
+      if (bridge?.isConnected()) {
+        try {
+          tab = await bridge.call('tab-info', {}, 5000);
+        } catch (cause) {
+          error = cause.message;
+        }
+      }
+      const connected = Boolean(tab && bridge.isConnected());
+      if (web) return { connected, status: tab?.status ?? null, error };
       return {
         firefox: {
           enabled: Boolean(bridge),
-          connected: firefoxConnected,
+          connected, error,
           bridgeUrl: bridge?.url ?? null,
 
           tab,
@@ -576,13 +613,15 @@ export async function main() {
     }
     explicitPort = true;
   }
-  if (values['firefox-only'] && (noBridge || !process.env.AUTOQUIZ_MCP_TOKEN?.trim())) {
+  const token = values['pair-file'] ? (await readFile(values['pair-file'], 'utf8')).trim() : values.token ?? process.env.AUTOQUIZ_MCP_TOKEN;
+  if (values['pair-file'] && !token) throw new Error('Empty AutoQuiz pairing file.');
+  if (values['firefox-only'] && (noBridge || !token?.trim())) {
     throw new Error('Set a private pairing code in the desktop extension settings.');
   }
   const bridge = noBridge ? null : await createBridge({
     port,
     explicitPort,
-    token: values['pair-file'] ? (await readFile(values['pair-file'], 'utf8')).trim() : values.token ?? process.env.AUTOQUIZ_MCP_TOKEN,
+    token,
   });
   if (bridge) {
     process.stderr.write(`AutoQuiz MCP bridge listening on ${bridge.url}\n`);

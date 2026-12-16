@@ -80,7 +80,8 @@ test('only the paired browser can start and inspect a tunnel or disconnect it', 
   const tunnel = { start: id => { provider = id; }, status: () => ({ provider }), stop: () => { provider = null; } };
   const bridge = await createBridge({ port: 0, tunnel });
   t.after(() => bridge.close());
-  const headers = { Authorization: 'Bearer ' + bridge.token };
+  const headers = { Authorization: 'Bearer ' + bridge.token, 'X-AutoQuiz-Session': 'web' };
+  await fetch(bridge.url + '/ping', { headers });
   assert.equal((await fetch(bridge.url + '/start/claude', { method: 'POST' })).status, 401);
   assert.equal(provider, undefined);
   await fetch(bridge.url + '/start/claude', { method: 'POST', headers });
