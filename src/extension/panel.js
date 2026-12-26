@@ -1,5 +1,9 @@
-import { makePrompt, parseReply } from './web-chat.js';
-import { CLOUD_PROVIDERS, validateModelOptions } from './answers.js';
+import { memoryKey, profileValue, rememberAnswers, savedLookup } from './saved.js';
+import { answerLabel, checkedAnswers, editAnswers } from './editor.js';
+import { sitePattern } from './fields.js';
+import { acceptDrops, saveAnswerFile } from './answer-file.js';
+import { makePrompt, parseReply, personalType } from './web-chat.js';
+import { CLOUD_PROVIDERS, indexAnswers, validateAnswer, validateModelOptions } from './answers.js';
 
 const browser = globalThis.browser ?? globalThis.chrome;
 
@@ -20,6 +24,10 @@ const form = document.querySelector('form');
 const status = document.querySelector('[role=status]');
 const button = form.querySelector('[type=submit]');
 const cancel = document.querySelector('#cancel');
+const pause = document.querySelector('#pause');
+const report = document.querySelector('#report');
+const undo = document.querySelector('#undo');
+const retryFields = document.querySelector('#retryFields');
 const next = document.querySelector('#next');
 const chooseFile = document.querySelector('#chooseFile');
 const removeFile = document.querySelector('#removeFile');
@@ -45,8 +53,46 @@ const provider = document.querySelector('#provider');
 const cloudModel = document.querySelector('#cloudModel');
 const customModel = document.querySelector('#customModel');
 const storage = browser.storage.local;
-const { cloudPresets, groqPresets = [], selectedPreset, answerMode = 'ollama', autoNext = true, answerFile: savedFile, webAssistant, keySource = 'json', mcpClient = 'codex' } =
+const { cloudPresets, groqPresets = [], selectedPreset, answerMode = 'file', autoNext = true, answerFile: savedFile, webAssistant, keySource = 'json', mcpClient = 'codex' } =
   await storage.get(['cloudPresets', 'groqPresets', 'selectedPreset', 'answerMode', 'autoNext', 'answerFile', 'webAssistant', 'keySource', 'mcpClient']);
+const scopeKey = await memoryKey(tab?.url);
+const hybridKey = 'hybrid:' + tabId;
+const { profiles = [], [scopeKey]: savedMemory, smart = false, batch = true, localModel } =
+  await storage.get(['profiles', scopeKey, 'smart', 'batch', 'localModel']);
+const settings = { smart, batch, hybrid: Boolean(scopeKey) && (await browser.storage.session?.get(hybridKey))?.[hybridKey] === scopeKey };
+const optionsDialog = document.querySelector('#options');
+const fillOptions = document.querySelector('#fillOptions');
+const activeProfile = document.querySelector('#activeProfile');
+const remember = document.querySelector('#remember');
+let profile;
+let memory = savedMemory ?? [];
+const modelInput = document.querySelector('#model');
+if (localModel) modelInput.value = localModel;
+const detectModels = document.querySelector('#detectModels');
+const ollamaAccess = { origins: ['http://127.0.0.1/*'] };
+async function loadModels(request) {
+  if (detectModels.disabled) return;
+  detectModels.disabled = true;
+  const note = document.querySelector('#modelStatus');
+  try {
+    if (request) {
+      if (!await requestAccess(ollamaAccess)) throw Error('Allow local access to list models.');
+    } else if (!await browser.permissions?.contains?.(ollamaAccess)) return;
+    note.textContent = 'Finding installed models…';
+    const response = await fetch('http://127.0.0.1:11434/api/tags', { redirect: 'error', signal: AbortSignal.timeout(5000) });
+    if (!response.ok) throw Error(`Ollama returned HTTP ${response.status}. Check its allowed origins.`);
+    const { models } = await response.json();
+    const names = models.map(row => row.name).filter(name => typeof name === 'string' && name.trim());
+    document.querySelector('#localModels').replaceChildren(...names.map(name => new Option(name, name)));
+    if (names.length && !localModel && modelInput.value === modelInput.defaultValue && !names.includes(modelInput.value)) modelInput.value = names[0];
+    note.textContent = names.length ? `${names.length} installed. Choose a model or enter a name.` : 'No installed models found.';
+  } catch (error) {
+    note.textContent = error instanceof TypeError ? 'Cannot reach Ollama. Start it or enter a model manually.' : error.message;
+  } finally { detectModels.disabled = false; }
+}
+detectModels.onclick = () => loadModels(true);
+modelInput.onchange = () => storage.set({ localModel: modelInput.value.trim() }).catch(showError);
+
 let answerFile = savedFile;
 let presets = new Map(cloudPresets ?? groqPresets.map(([name, key]) =>
   [name, { provider: 'groq', model: CLOUD_PROVIDERS.get('groq').models[0], key }]));
@@ -239,7 +285,7 @@ function showMcp() {
   mcpUrl.disabled = mcpToken.disabled = mcp.connected || mcp.connecting;
   mcpToggle.disabled = mcp.connecting;
   mcpToggle.textContent = mcp.connected ? 'Stop sharing' : mcp.connecting ? 'Connecting…' : remote ? 'Start web connection' : links ? 'Connect for automatic filling' : 'Share this form';
-  next.disabled = mcp.connected && form.elements.mode.value === 'mcp';
+  if (form.elements.mode.value === 'mcp') next.disabled = mcp.connected;
   mcpState.textContent = mcp.error ? 'Disconnected. ' + mcp.error : '';
   showConnector(mcp.retrying ? null : mcp.web);
   if (mcp.connected && !mcp.web) {
@@ -277,7 +323,7 @@ const preview = document.querySelector('#preview');
 const webSteps = document.querySelector('#webSteps');
 const webReview = document.querySelector('#webReview');
 const manualPrompt = document.querySelector('#manualPrompt');
-const chatLinks = { chatgpt: 'https://chatgpt.com/', claude: 'https://claude.ai/new' };
+const chatLinks = { gemini: 'https://gemini.google.com/app', chatgpt: 'https://chatgpt.com/', claude: 'https://claude.ai/new' };
 const openChat = document.querySelector('#openChat');
 const scope = document.querySelector('#scope');
 scope.addEventListener('change', showMcp);
@@ -325,33 +371,118 @@ source.value = legacyChat ? webAssistant : keySource;
 assistant.value = webAssistant === 'desktop' ? 'desktop' : mcpClient;
 const usingChat = () => form.elements.mode.value === 'file' && source.value !== 'json';
 let web;
-let proposed;
+const followKey = 'followup:' + tabId;
+const resetPrompt = document.querySelector('#resetPrompt');
+const retryMissing = document.querySelector('#retryMissing');
+const quick = document.querySelector('#quick');
+let scanId = 0;
+
+function showOptions() {
+  const enabled = Boolean(profile || settings.hybrid);
+  fillOptions.classList.toggle('active', enabled);
+  fillOptions.textContent = enabled ? 'Fill options •' : 'Fill options';
+  fillOptions.title = [profile?.label, settings.hybrid ? 'Saved answers first' : ''].filter(Boolean).join(' · ');
+}
+fillOptions.onclick = () => {
+  activeProfile.replaceChildren(new Option('No profile', ''), ...profiles.map(p => new Option(p.label, p.id)));
+  activeProfile.value = profile?.id ?? '';
+  for (const name of Object.keys(settings)) document.getElementById(name).checked = settings[name];
+  document.querySelector('#hybrid').disabled = !scopeKey;
+  document.querySelector('#savedHint').textContent = `${answerFile?.name ?? 'No JSON file'} · ${memory.length} remembered answers. Only unmatched questions go to AI.`;
+  optionsDialog.showModal();
+};
+optionsDialog.querySelector('form').onsubmit = async event => {
+  if (event.submitter?.value !== 'save') return;
+  event.preventDefault();
+  try {
+    const { hybrid, batch, smart } = event.target.elements;
+    const refresh = hybrid.checked !== settings.hybrid || (hybrid.checked && smart.checked !== settings.smart);
+    await storage.set({ batch: batch.checked, smart: smart.checked });
+    await browser.storage.session?.set({ [hybridKey]: hybrid.checked ? scopeKey : null });
+    Object.assign(settings, { batch: batch.checked, smart: smart.checked, hybrid: hybrid.checked });
+    profile = profiles.find(p => p.id === activeProfile.value);
+    optionsDialog.close();
+    showOptions();
+    showJob();
+    if (refresh && usingChat()) await prepareChat();
+  } catch (error) { optionsDialog.close(); showError(error); }
+};
+showOptions();
 
 function updateChat() {
   const name = source.selectedOptions[0].textContent.replace(' (web)', '');
-  openChat.hidden = !chatLinks[source.value];
-  openChat.textContent = `Open ${name}`;
-  copyPrompt.disabled = !web;
-  preview.disabled = !web || !reply.value.trim();
+  const localOnly = web?.subset.length === 0;
+  openChat.hidden = !chatLinks[source.value] || localOnly;
+  copyPrompt.hidden = localOnly;
+  reply.hidden = reply.labels[0].hidden = localOnly;
+  document.querySelector('#transfer').hidden = localOnly;
+  openChat.textContent = `Copy & open ${name}`;
+  openChat.disabled = copyPrompt.disabled = !web;
+  preview.disabled = !web || (!localOnly && !reply.value.trim());
 }
 
 async function prepareChat() {
+  const id = ++scanId;
+  const full = googleForm && next.checked;
+  web = null;
+  webReview.hidden = resetPrompt.hidden = true;
+  document.querySelector('#webItems').replaceChildren();
+  if (usingChat()) next.disabled = false;
+  webSteps.hidden = false;
+  reply.value = manualPrompt.value = '';
+  manualPrompt.placeholder = 'Reading unanswered questions…';
+  updateChat();
   try {
-    const questions = await sendMessage({ type: 'web-scan', tabId, url: tab.url });
+    const questions = await sendMessage({ type: 'web-scan', tabId, url: tab.url, full });
+    if (id !== scanId) return;
     if (!questions.length) {
       manualPrompt.placeholder = 'No unanswered questions on this page.';
       return;
     }
-    web = { questions, ...await makePrompt(tab, questions) };
+    const original = await makePrompt(tab, questions, full ? 'full' : '');
+    const saved = (await browser.storage.session?.get(followKey))?.[followKey];
+    const follow = saved?.ref === original.ref;
+    if (saved && !follow) await browser.storage.session.remove(followKey);
+    const lookup = settings.hybrid && savedLookup(answerFile?.answers, memory, settings.smart);
+    const values = follow ? saved.values : questions.map(q => lookup && !personalType(q) ? lookup(q) ?? null : null);
+    const indexes = questions.map((_, i) => i).filter(i => values[i] == null && (!(follow || settings.hybrid) || !personalType(questions[i])));
+    const subset = indexes.map(i => questions[i]);
+    const prompt = !subset.length ? { prompt: 'No chat needed. Review local answers and personal details.' }
+      : follow || settings.hybrid ? await makePrompt(tab, subset, original.ref + ':' + indexes.join(',')) : original;
+    if (id !== scanId) return;
+    web = { questions, full, values, indexes, subset, original, ...prompt };
+    resetPrompt.hidden = !follow;
     manualPrompt.value = web.prompt;
     manualPrompt.scrollTop = 0;
-    document.querySelector('#promptLabel').textContent = `1. Copy the prompt for ${questions.length} question${questions.length === 1 ? '' : 's'}`;
+    const scope = follow || settings.hybrid ? 'Missing answers' : full ? 'Remaining sections + branches' : 'This page';
+    document.querySelector('#promptLabel').textContent = `1. ${scope} · ${subset.length} question${subset.length === 1 ? '' : 's'}`;
     updateChat();
   } catch (error) {
+    if (id !== scanId) return;
     manualPrompt.placeholder = 'Questions unavailable. Reopen AutoQuiz on your form.';
     showError(error);
   }
 }
+
+resetPrompt.onclick = async () => {
+  try {
+    await browser.storage.session.remove(followKey);
+    await prepareChat();
+  } catch (error) { showError(error); }
+};
+
+retryMissing.onclick = async () => {
+  try {
+    checkedAnswers(web.questions, web.values);
+    const values = web.values.map((value, i) => personalType(web.questions[i]) ? null : value);
+    await browser.storage.session.set({ [followKey]: { ref: web.original.ref, values } });
+    await prepareChat();
+    if (!web) return;
+    localError = true;
+    status.textContent = resetPrompt.hidden ? 'Form changed. Review the new prompt.'
+      : 'Copy the follow-up. Re-enter any personal details at final review.';
+  } catch (error) { showError(error); }
+};
 
 assistant.addEventListener('change', () => {
   mcpToken.value = '';
@@ -375,6 +506,7 @@ async function copyField(field, message) {
   try {
     await navigator.clipboard.writeText(text);
     status.textContent = message;
+    return true;
   } catch {
     if (field.select) {
       field.focus();
@@ -390,30 +522,87 @@ document.querySelector('#copyCommand').addEventListener('click', () =>
   copyField(document.querySelector('#setupCommand'), `Command copied. Paste with ${paste} and press Enter.`));
 document.querySelector('#copyLaunch').addEventListener('click', () =>
   copyField(document.querySelector('#launchCommand'), 'Command copied. Run it in the AutoQuiz folder.'));
-openChat.addEventListener('click', () => {
+openChat.addEventListener('click', async () => {
   const url = chatLinks[source.value];
-  if (url) openTab(url);
+  if (url && await copyField(manualPrompt, 'Prompt copied. Paste it into your chat.')) openTab(url);
 });
-preview.addEventListener('click', () => {
+async function askPersonal(questions, exporting) {
+  const dialog = document.querySelector('#personal');
+  const fields = document.querySelector('#personalFields');
+  const inputs = new Map();
+  const lookup = web && !exporting && settings.hybrid ? savedLookup(answerFile?.answers) : null;
+  questions.forEach((question, index) => {
+    const type = personalType(question);
+    if (!type) return;
+    const label = document.createElement('label');
+    const input = document.createElement('input');
+    input.type = type;
+    const value = profileValue(question, profile) || lookup?.(question);
+    if (typeof value === 'string') input.value = value;
+    input.maxLength = question.maxLength >= 0 ? Math.min(4000, question.maxLength) : 4000;
+    label.append(question.section ? 'Section ' + question.section + ' · ' : '', question.question, input);
+    fields.append(label);
+    inputs.set(index, input);
+  });
+  const answers = [];
+  if (!inputs.size) return answers;
+  document.querySelector('#personalNote').textContent = exporting
+    ? 'Optional. Anyone you share this JSON file with can read these details. Download a blank copy for AI chats.'
+    : 'Optional. These details stay out of the chat prompt. Review them before applying to the form.';
+  dialog.querySelector('[value=include]').textContent = exporting ? 'Download with details' : 'Review with details';
+  dialog.querySelector('[value=skip]').textContent = exporting ? 'Download blank' : 'Skip details';
+  dialog.returnValue = 'cancel';
+  dialog.showModal();
+  await new Promise(resolve => dialog.addEventListener('close', resolve, { once: true }));
+  fields.replaceChildren();
+  if (dialog.returnValue === 'cancel') return null;
+  if (dialog.returnValue === 'include') {
+    for (const [index, input] of inputs) {
+      if (input.value.trim()) answers.push([index, validateAnswer(input.value, questions[index])]);
+    }
+  }
+  return answers;
+}
+
+function updateReview() {
+  const { values, questions } = web;
+  const count = values.filter(value => value != null).length;
+  const missing = questions.filter((q, i) => values[i] == null && !personalType(q)).length;
+  document.querySelector('#webCount').textContent = `Review ${count} of ${questions.length} answers`;
+  document.querySelector('#applyWeb').disabled = !count;
+  retryMissing.hidden = !missing || !browser.storage.session;
+  retryMissing.textContent = `Ask about ${missing} missing answer${missing === 1 ? '' : 's'}`;
+}
+
+reply.addEventListener('input', event => {
+  if (event.inputType === 'insertFromPaste' && !preview.disabled) preview.click();
+});
+preview.addEventListener('click', async () => {
   try {
-    proposed = parseReply(reply.value, web.ref, web.questions);
-    document.querySelector('#webItems').replaceChildren(...proposed.map(([index, answer]) => {
-      const { question, choices } = web.questions[index];
-      const row = document.createElement('li');
-      const value = document.createElement('strong');
-      value.textContent = Array.isArray(answer) ? answer.map(i => choices[i]).join(', ') : answer;
-      row.append(question, value);
-      return row;
-    }));
-    document.querySelector('#webCount').textContent = `Review ${proposed.length} of ${web.questions.length} answers`;
+    const answers = web.subset.length ? parseReply(reply.value, web.ref, web.subset) : [];
+    const details = await askPersonal(web.questions, false);
+    if (!details) return;
+    const { questions, values } = web;
+    for (const index of web.indexes) values[index] = null;
+    questions.forEach((q, index) => { if (personalType(q)) values[index] = null; });
+    remember.checked = false;
+    document.querySelector('#rememberOption').hidden = document.querySelector('#memoryNote').hidden = !scopeKey;
+    for (const [i, answer] of answers) values[web.indexes[i]] = answerLabel(answer, web.subset[i]);
+    for (const [index, answer] of details) values[index] = answer;
+    editAnswers(document.querySelector('#webItems'), questions, values, updateReview);
+    updateReview();
     webSteps.hidden = true;
     webReview.hidden = false;
+    next.disabled = true;
+    showJob();
     localError = true;
-    status.textContent = 'Only the answers shown will be applied to this page.';
+    status.textContent = web.full ? 'Auto-next follows your form’s path. Submission stays manual.'
+      : 'Only the answers shown will be applied to this page.';
   } catch (error) { showError(error); }
 });
 document.querySelector('#editReply').addEventListener('click', () => {
   webReview.hidden = true;
+  next.disabled = false;
   webSteps.hidden = false;
   localError = false;
   showJob();
@@ -422,9 +611,18 @@ document.querySelector('#applyWeb').addEventListener('click', async () => {
   starting = true;
   showJob();
   try {
-    const started = await sendMessage({
-      type: 'start', mode: 'web', tabId, url: tab.url, questions: web.questions, answers: proposed,
-    });
+    const answers = checkedAnswers(web.questions, web.values);
+    let message = { type: 'start', mode: 'web', tabId, url: tab.url, questions: web.questions, answers };
+    if (web.full) {
+      const key = { version: 1, questions: web.questions.map((q, i) => ({ ...q, answer: web.values[i] })) };
+      indexAnswers(key, { matchSection: true });
+      if (!await requestAccess({ origins: ['https://docs.google.com/*'] })) {
+        throw Error('Allow Google Forms access to fill across sections.');
+      }
+      message = { type: 'start', mode: 'file', tabId, url: tab.url, autoNext: true, answers: key, webQuestions: web.questions };
+    }
+    const approved = remember.checked && scopeKey ? rememberAnswers(memory, web.questions, web.values) : null;
+    const started = await sendMessage(message);
     if (started.error) throw new Error(started.error);
     job = started;
     localError = false;
@@ -432,8 +630,14 @@ document.querySelector('#applyWeb').addEventListener('click', async () => {
     webSteps.hidden = false;
     reply.value = manualPrompt.value = '';
     manualPrompt.placeholder = 'Reading unanswered questions…';
-    web = proposed = null;
+    web = null;
+    document.querySelector('#webItems').replaceChildren();
+    void browser.storage.session?.remove(followKey).catch(console.error);
     updateChat();
+    if (approved && (memory.length || approved.length)) {
+      await storage.set({ [scopeKey]: approved });
+      memory = approved;
+    }
   } catch (error) { showError(error); }
   finally {
     starting = false;
@@ -450,19 +654,91 @@ document.querySelector('#newCode').addEventListener('click', async () => {
   } catch { showError(new Error('Allow clipboard access to copy a new code.')); }
 });
 
+let renderedReport;
+function showReport(busy) {
+  const sections = job?.reports;
+  report.hidden = busy || !sections?.length;
+  if (report.hidden) return;
+  const signature = JSON.stringify(sections);
+  if (signature === renderedReport) return;
+  renderedReport = signature;
+  const last = sections.at(-1);
+  const skipped = sections.reduce((sum, part) => sum + part.skipped.length, 0);
+  const filled = sections.reduce((sum, part) => sum + part.filled, 0);
+  report.querySelector('summary').textContent = `Fill report · ${filled} filled · ${skipped} skipped`;
+  report.open = skipped > 0;
+  undo.hidden = !last.undoable;
+  retryFields.hidden = !last.skipped.some(row => row.retry);
+  document.querySelector('#sectionResults').replaceChildren(...sections.map(part => {
+    const section = document.createElement('section');
+    const heading = document.createElement('strong');
+    heading.textContent = `Section ${part.section} · ${part.filled} of ${part.total} filled`
+      + (part.restored ? ` · ${part.restored} undone` : '');
+    section.append(heading);
+    for (const row of part.skipped) {
+      const item = document.createElement('div');
+      const text = document.createElement('p');
+      text.textContent = `${row.question} — ${row.reason}`;
+      item.append(text);
+      if (part === last) {
+        const jump = document.createElement('button');
+        jump.textContent = 'Jump';
+        jump.setAttribute('aria-label', 'Jump to ' + row.question);
+        jump.onclick = () => reportAction('jump', row.index);
+        item.append(jump);
+      }
+      section.append(item);
+    }
+    return section;
+  }));
+}
+
+async function reportAction(action, index) {
+  const token = job.reports.at(-1).token;
+  localError = false;
+  try {
+    const result = await sendMessage({ type: 'report', tabId, token, action, index });
+    if (action === 'jump') {
+      window.close();
+      return;
+    }
+    job = result;
+    showJob();
+  } catch (error) { showError(error); }
+}
+undo.onclick = () => reportAction('undo');
+retryFields.onclick = () => reportAction('retry');
+pause.onclick = async () => {
+  pause.disabled = true;
+  try {
+    job = await sendMessage({ type: 'pause', tabId, runId: job.runId, paused: !job.paused });
+    showJob();
+  } catch (error) { showError(error); }
+  finally { pause.disabled = false; }
+};
+
 function showJob() {
   const busy = starting || Boolean(job?.running);
   const mode = form.elements.mode.value;
   const sharing = mode === 'mcp' && mcp.connected;
   const visibleJob = sharing ? mcp.job : job;
   if (visibleJob?.running || !localError) {
-    const message = visibleJob?.message || (sharing ? 'Submission stays manual.' : 'Ready. Review answers before submitting.');
+    const message = visibleJob?.paused && !visibleJob.cancelling
+      ? 'Paused. An answer already in progress may finish.' : visibleJob?.message || (sharing ? 'Submission stays manual.' : 'Ready. Review answers before submitting.');
     if (status.textContent !== message) status.textContent = message;
   }
+  quick.hidden = !answerFile || mode === 'mcp' || !tab || (usingChat() && !webReview.hidden);
+  quick.disabled = busy;
+  quick.title = answerFile ? 'Fill unanswered fields from ' + answerFile.name : '';
   button.hidden = mode === 'mcp' || usingChat();
-  button.disabled = busy || button.hidden || (mode === 'file' && !answerFile);
-  cancel.hidden = !job?.running || (mcp.tabId === tabId && (mcp.review || (sharing && mcp.job?.running)));
+  fillOptions.hidden = mode === 'mcp';
+  fillOptions.disabled = usingChat() && !webReview.hidden;
+  button.disabled = busy || button.hidden || (mode === 'file' && !answerFile && !profile && !(settings.hybrid && memory.length));
+  cancel.hidden = !job?.running || job.undoing || (mcp.tabId === tabId && (mcp.review || (sharing && mcp.job?.running)));
   cancel.disabled = Boolean(job?.cancelling);
+  pause.hidden = !job?.running || job.undoing || !job.runId || job.cancelling || Boolean(mcp.review);
+  pause.textContent = job?.paused ? 'Resume' : 'Pause';
+  showReport(busy);
   form.querySelector('fieldset').disabled = busy && !sharing;
   for (const option of form.elements.mode) option.disabled = busy && sharing;
 }
@@ -478,6 +754,51 @@ cancel.addEventListener('click', async () => {
   }
 });
 
+document.querySelector('#editKey').onclick = () => {
+  const original = answerFile;
+  const key = structuredClone(original.answers);
+  const versioned = key.version === 1;
+  const rows = versioned ? key.questions : Object.entries(key).map(([question, answer]) =>
+    ({ question, answer, multiple: Array.isArray(answer) }));
+  if (versioned && rows.some(row => row.choices != null && (!Array.isArray(row.choices)
+      || !row.choices.every(choice => typeof choice === 'string')))) {
+    showError(Error('Cannot edit this key. Each choices list must contain text labels.'));
+    return;
+  }
+  const values = rows.map(row => row.answer ?? null);
+  const dialog = document.querySelector('#keyEditor');
+  const error = dialog.querySelector('[role=alert]');
+  const list = document.querySelector('#keyItems');
+  error.textContent = '';
+  editAnswers(list, rows, values);
+  dialog.onclose = () => {
+    list.replaceChildren();
+    dialog.querySelector('form').onsubmit = null;
+  };
+  dialog.querySelector('form').onsubmit = async event => {
+    if (event.submitter?.value !== 'save') return;
+    event.preventDefault();
+    try {
+      if (original !== answerFile) throw Error('Saved file changed. Close and reopen the editor.');
+      if (versioned) {
+        checkedAnswers(rows.map(row => ({ ...row, choices: row.choices ?? [] })), values);
+        rows.forEach((row, i) => { row.answer = values[i]; });
+      } else {
+        rows.forEach((row, i) => {
+          if (values[i] === null) delete key[row.question];
+          else key[row.question] = values[i];
+        });
+      }
+      indexAnswers(key);
+      await storage.set({ answerFile: { ...original, answers: key } });
+      dialog.close();
+      localError = true;
+      status.textContent = 'Saved changes to the browser copy.';
+    } catch (err) { error.textContent = err.message; }
+  };
+  dialog.showModal();
+};
+
 function showAnswerFile() {
   document.querySelector('#savedFile').hidden = !answerFile;
   document.querySelector('#filename').textContent = answerFile?.name ?? '';
@@ -485,18 +806,20 @@ function showAnswerFile() {
 }
 
 function showSource() {
+  if (['ollama', 'mcp'].includes(form.elements.mode.value)) document.querySelector('#advanced').open = true;
   for (const section of form.querySelectorAll('fieldset fieldset')) {
     section.disabled = section.hidden = section.id !== form.elements.mode.value;
   }
   const webMode = usingChat();
   document.querySelector('#jsonKey').hidden = webMode;
   document.querySelector('#web').hidden = !webMode;
-  document.querySelector('#navigation').hidden = !googleForm || webMode;
+  document.querySelector('#navigation').hidden = !googleForm;
   if (webMode) {
     updateChat();
-    if (!web) void prepareChat();
+    if (!web || web.full !== (googleForm && next.checked)) void prepareChat();
   }
-  next.disabled = false;
+  next.disabled = webMode && !webReview.hidden;
+  if (form.elements.mode.value === 'ollama') void loadModels(false);
   if (form.elements.mode.value === 'mcp') showMcp();
 }
 
@@ -517,9 +840,25 @@ showAnswerFile();
   showJob();
 });
 
+document.querySelector('#setup').onclick = () => openTab('welcome.html');
+acceptDrops(document.querySelector('.dropzone'), async files => {
+  if (chooseFile.matches(':disabled')) return;
+  chooseFile.disabled = true;
+  try {
+    answerFile = await saveAnswerFile(files);
+    showAnswerFile();
+    showJob();
+    localError = true;
+    status.textContent = 'Answer key saved. Ready to fill.';
+  } catch (error) { showError(error); }
+  finally { chooseFile.disabled = false; }
+});
 chooseFile.addEventListener('click', () => openTab('import.html'));
 removeFile.addEventListener('click', () => storage.remove('answerFile').then(() => chooseFile.focus()).catch(showError));
-next.addEventListener('change', () => storage.set({ autoNext: next.checked }).catch(showError));
+next.addEventListener('change', () => {
+  storage.set({ autoNext: next.checked }).catch(showError);
+  if (usingChat()) void prepareChat();
+});
 form.addEventListener('change', event => {
   if (event.target.name !== 'mode') return;
   localError = false;
@@ -536,6 +875,12 @@ exportButton.addEventListener('click', async () => {
   status.textContent = 'Reading form structure…';
   try {
     const template = await sendMessage({ type: 'export-form', tabId });
+    const details = await askPersonal(template.questions, true);
+    if (!details) {
+      status.textContent = 'Export cancelled.';
+      return;
+    }
+    for (const [index, answer] of details) template.questions[index].answer = answer;
     const file = new Blob([JSON.stringify(template, null, 2) + '\n'], { type: 'application/json' });
     const link = document.createElement('a');
     link.href = URL.createObjectURL(file);
@@ -634,24 +979,28 @@ async function refresh() {
     status.textContent = error.message;
   }
 }
-form.addEventListener('submit', async (event) => {
+quick.onclick = () => startFill(true);
+form.addEventListener('submit', event => {
   event.preventDefault();
+  if (!usingChat()) void startFill(false);
+});
+async function startFill(useKey) {
   if (starting || job?.running || form.elements.mode.value === 'mcp') return;
-  const cloud = form.elements.mode.value === 'cloud';
-  const mode = cloud ? provider.value : form.elements.mode.value;
+  const cloud = !useKey && form.elements.mode.value === 'cloud';
+  const mode = useKey ? 'file' : cloud ? provider.value : form.elements.mode.value;
   localError = false;
   starting = true;
   showJob();
   const autoNext = googleForm && next.checked;
   const origins = autoNext ? ['https://docs.google.com/*'] : [];
   try {
-    const answers = mode === 'file' ? answerFile?.answers : undefined;
+    const answers = mode === 'file' ? answerFile?.answers ?? {} : settings.hybrid ? answerFile?.answers : undefined;
     let model;
     let apiKey;
     if (mode === 'file') {
-      if (!answers) throw new Error('Choose a JSON answer file first.');
+      if (!answerFile && !profile && !(settings.hybrid && memory.length)) throw new Error('Choose a JSON answer file or a profile first.');
     } else {
-      model = cloud ? cloudModel.value || customModel.value.trim() : document.querySelector('#model').value.trim();
+      model = cloud ? cloudModel.value || customModel.value.trim() : modelInput.value.trim();
       apiKey = cloud ? keyInput.value.trim() : undefined;
       if (cloud && !apiKey) throw new Error('Enter the API key for the selected provider.');
       const config = validateModelOptions({ provider: mode, model, apiKey });
@@ -662,7 +1011,10 @@ form.addEventListener('submit', async (event) => {
       if (mode !== 'file') permissions.data_collection = cloud ? ['websiteContent', 'authenticationInfo'] : ['websiteContent'];
       if (!await requestAccess(permissions)) throw new Error('Permission required for the selected fill options.');
     }
-    const started = await sendMessage({ type: 'start', tabId, mode, model, apiKey, answers, autoNext });
+    const started = await sendMessage({
+      type: 'start', tabId, mode, model, apiKey, answers, autoNext, url: tab.url, smart: settings.smart,
+      profile: useKey ? undefined : profile, memory: !useKey && settings.hybrid ? memory : undefined, batch: settings.batch,
+    });
     if (started.error) throw new Error(started.error);
     job = started;
   } catch (error) {
@@ -671,7 +1023,34 @@ form.addEventListener('submit', async (event) => {
     starting = false;
     showJob();
   }
-});
+}
+const site = sitePattern(tab?.url);
+if (site && browser.permissions?.contains && browser.action?.setBadgeText) {
+  const key = 'detect:' + site;
+  const access = { origins: [site] };
+  const detect = document.querySelector('#detect');
+  document.querySelector('#detectOption span').textContent = new URL(tab.url).hostname;
+  detect.checked = Boolean((await storage.get(key))[key] && await browser.permissions.contains(access));
+  document.querySelector('#detectOption').hidden = false;
+  detect.onchange = async () => {
+    detect.disabled = true;
+    try {
+      if (detect.checked) {
+        if (!await requestAccess(access)) throw Error('Site permission required to count unanswered questions.');
+        await storage.set({ [key]: true });
+      } else {
+        await storage.remove(key);
+        // Auto-next, cloud providers and local clients share some host grants.
+        if (!browser.runtime.getManifest().optional_host_permissions.includes(site)) await browser.permissions.remove(access);
+      }
+      localError = true;
+      status.textContent = detect.checked ? 'Detection on. Counts refresh when you load or revisit this tab.' : 'Detection off for this site.';
+    } catch (error) {
+      detect.checked = Boolean((await storage.get(key))[key] && await browser.permissions.contains(access));
+      showError(error);
+    } finally { detect.disabled = false; }
+  };
+}
 if (tab) {
   await refresh();
   setInterval(refresh, 1000);

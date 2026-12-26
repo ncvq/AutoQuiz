@@ -1,12 +1,25 @@
-# AutoQuiz 1.9.0 · Watch local assistants fill forms
+# AutoQuiz 1.9.0 · One browser extension with chat and assistant support
 
-Choose **Google Antigravity**, **Cursor**, **VS Code**, **Claude Code** or **Other local MCP client** in AutoQuiz. Run the setup command from the extracted project and paste the full pairing code into the extension. [Local setup guide](https://github.com/ncvq/autoquiz/blob/main/README.md#watch-a-local-assistant-fill-a-form)
+Since **v1.2.6**, AutoQuiz has expanded from a Firefox and Zen extension to a shared package for Firefox and Chromium browsers. You can now bring answers back from a web chat or connect an assistant directly. AutoQuiz preserves existing answers and leaves final submission to you.
 
-Keep the form visible to follow each answer. Submission remains manual. Existing Antigravity and Cursor settings files are preserved. Setup prints the entry to merge if necessary.
+## What changed since v1.2.6
 
-**Update the extension and companion together.** Restart Codex or the web companion from the updated project, or reinstall the Claude Desktop MCPB. The MCP popup now shows the shared form, questions checked in the current section, answers filled so far and remaining web authorization time. Expand **Connection details** to check the browser, bridge address and last response. Use **Reconnect now** during a retry countdown or **Cancel fill** to stop a job without disconnecting.
+- **One extension ZIP.** Chrome, Edge, Brave and other compatible Chromium browsers use the same download as Firefox and Zen. The popup fits narrow screens. Safari on Mac and Firefox for Android are experimental.
+- **ChatGPT and Claude without an API key.** Under **Answer key**, copy a prompt for the current page, paste the reply back and preview answers before applying them. AutoQuiz never reads your chat. If the form changes, generate a fresh prompt.
+- **Connected assistants.** The new **MCP** tab connects to Codex, Claude Desktop, Claude Code, Google Antigravity, Cursor, VS Code and other local MCP clients. Assistants can scan unanswered questions, propose or apply answers and check progress. The popup provides setup commands for your operating system. A graphical launcher supports Codex and the web companion.
+- **Two ways to share a form.** Choose **This tab** to approve answers for each section. **Google Forms links** lets the assistant open respondent links in your signed-in browser and fill them automatically without per-section approval. Each automatic fill requires a single-use scan ID. **Stop sharing** disconnects the assistant and cancels pending work.
+- **Experimental web connections.** Eligible ChatGPT Web and Claude Web accounts can connect through a companion running on your computer. It uses a temporary public HTTPS address and OAuth. The assistant can receive form content and the shared URL. Only share forms you have permission to disclose.
+- **Visible progress and controls.** Watch confirmed answers scroll into view in the foreground tab. The popup shows the shared form, questions checked in the current section, total answers filled and remaining web authorization time. **Cancel fill** keeps completed answers and leaves the connection open.
+- **Connection recovery and form checks.** Each bridge accepts one browser at a time. AutoQuiz retries dropped idle connections, offers **Reconnect now** and reports port conflicts and disconnects. **Connection details** shows the browser, address and last response. AutoQuiz rechecks the shared page before filling and handles Chromium reordering question properties without falsely reporting a changed form. Review partial fills before retrying.
+- **CLI and packaging.** MCP adds scan, fill and status tools, including an optional separate Chromium session with OCR fallback. That session applies validated answers immediately and rejects overlapping requests. Sources now live in `src/`, demos in `examples/`, setup and packaging scripts in `tools/`, and builds in `releases/`. Tests cover the packaged Chromium extension, chat review, pairing, cancellation and recovery.
 
-AutoQuiz pairs one browser per bridge, retries dropped polls and reports disconnects and port conflicts. Overlapping CLI requests return a busy message. Review any partially filled form before retrying.
+## Upgrading
+
+Existing JSON answer keys, local Ollama and cloud presets still work. If you use MCP, **update the extension and companion together**. Restart your local client or web companion from the updated project, or reinstall the Claude Desktop MCPB. Rerun Codex setup if you moved the project.
+
+[Local setup instructions](https://github.com/ncvq/autoquiz/blob/main/README.md#watch-a-local-assistant-fill-a-form) explain how to pair each client using its own port and private code. Keep the code out of chat. If you already have Antigravity or Cursor settings, merge the printed entry into your configuration. Setup leaves existing files in place.
+
+## Installation
 
 **Download [AutoQuiz-1.9.0.zip](https://github.com/ncvq/autoquiz/raw/refs/heads/main/releases/AutoQuiz-1.9.0.zip)** or select it under release assets. Choose your installation method below.
 

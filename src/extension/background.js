@@ -1,5 +1,7 @@
-import { MAX_QUESTIONS, ask, wait, validateAnswer, validateModelOptions, indexAnswers, questionKey, sectionQuestionKey, answerByLabel } from './answers.js';
-import { scanFields, applyFields, googleSection, exportGoogleForm } from './fields.js';
+import { formScope, profileValue, savedLookup } from './saved.js';
+import { personalType } from './web-chat.js';
+import { MAX_QUESTIONS, askBatch, wait, validateAnswer, validateModelOptions, questionKey, answerByLabel } from './answers.js';
+import { sitePattern, scanFields, applyFields, reviewFields, googleSection, exportGoogleForm } from './fields.js';
 
 const browser = globalThis.browser ?? globalThis.chrome;
 const jobs = new Map();
@@ -7,6 +9,10 @@ const session = browser.storage.session;
 const statusKey = tabId => `fill:${tabId}`;
 const GOOGLE_FORM_RE = /^https:\/\/docs\.google\.com\/forms\/(?:u\/\d+\/)?d\/(?:e\/)?[\w-]+\/(?:viewform|formResponse)(?:[?#]|$)/;
 const mcp = { connected: false, connecting: false, url: 'http://127.0.0.1:39481', token: '', error: null, controller: null };
+
+browser.runtime.onInstalled?.addListener(({ reason }) => {
+  if (reason === 'install') return browser.tabs.create({ url: browser.runtime.getURL('welcome.html') });
+});
 
 // Chromium builds without Promise listener support need an explicit response channel.
 if (globalThis.location?.protocol === 'chrome-extension:') {
@@ -18,12 +24,65 @@ if (globalThis.location?.protocol === 'chrome-extension:') {
   browser.runtime.onMessage.addListener(handleMessage);
 }
 
+async function resumePoint(status, signal) {
+  while (status.paused) await wait(200, signal);
+  signal.throwIfAborted();
+}
+
+function recordSection(job, result) {
+  (job.reports ??= []).push(result);
+  return result.filled;
+}
+
+async function handleReport({ tabId, token, action, index }) {
+  const current = jobs.get(tabId);
+  const status = current?.status ?? await savedStatus(tabId);
+  const last = status?.reports?.at(-1);
+  if (!last || last.token !== token || status.running || current !== jobs.get(tabId)) {
+    throw Error('This report is no longer current.');
+  }
+  if (action === 'retry' && !last.skipped.some(row => row.retry)) throw Error('No failed answers to retry.');
+  if (action === 'undo' && !last.undoable) throw Error('No more answers to undo.');
+  if (action === 'jump') return runInTab(tabId, reviewFields, [token, action, index]);
+  if (!['undo', 'retry'].includes(action)) throw Error('Unknown report action.');
+  const controller = new AbortController();
+  const job = { status, controller, token };
+  status.runId = crypto.randomUUID();
+  jobs.set(tabId, job);
+  status.running = true;
+  status.undoing = action === 'undo';
+  status.message = action === 'undo' ? 'Undoing changes…' : 'Retrying failed answers…';
+  try {
+    const result = await runInTab(tabId, reviewFields, [token, action]);
+    for (const row of result.skipped) {
+      if (row.reason === 'No answer supplied') row.reason = last.skipped.find(old => old.index === row.index)?.reason ?? row.reason;
+    }
+    status.reports[status.reports.length - 1] = result;
+    if (status.filled != null) status.filled += result.filled - last.filled;
+    status.message = action === 'undo'
+      ? `Restored ${result.restored} of ${last.filled} answers in this section. Edited or unsupported fields were left alone.`
+      : `Retry filled ${result.filled - last.filled} more answers. Review this section before continuing.`;
+    if (controller.signal.aborted) status.message = 'Cancelled. Review any answers already filled.';
+  } catch (error) {
+    status.message = error.message;
+  } finally {
+    status.running = status.paused = status.cancelling = false;
+    delete status.undoing;
+    if (jobs.get(tabId) === job) await session.set({ [statusKey(tabId)]: status }).catch(console.error);
+    void refreshBadge(tabId);
+  }
+  return status;
+}
+
 async function handleMessage(message, sender) {
   if (message.type === 'continue-fill') {
     const job = jobs.get(sender.tab?.id);
     if (!job?.status.running || job.token !== message.token || job.controller.signal.aborted) return false;
     if (message.applied && job === mcp.job) job.status.filled++;
-    return true;
+    try {
+      await resumePoint(job.status, job.controller.signal);
+      return jobs.get(sender.tab.id) === job;
+    } catch { return false; }
   }
   if (message.type === 'mcp-review') {
     const pending = mcp.review;
@@ -59,7 +118,16 @@ async function handleMessage(message, sender) {
   if (message.type === 'mcp-disconnect') return disconnectMcp(true).then(state => ({ mcp: state }));
   const current = jobs.get(message.tabId);
   if (message.type === 'status') return current?.status ?? savedStatus(message.tabId);
+  if (message.type === 'report') return handleReport(message);
+  if (message.type === 'pause') {
+    if (!current?.status.running || current.status.runId !== message.runId || current.controller.signal.aborted) {
+      throw Error('This fill has ended.');
+    }
+    current.status.paused = message.paused === true;
+    return current.status;
+  }
   if (message.type === 'web-scan') {
+    if (message.full) return fullQuestions(message.tabId, message.url);
     return runInTab(message.tabId, scanFields, [null, null, null, false, false, message.url]);
   }
   if (message.type === 'export-form') return exportForm(message.tabId);
@@ -74,7 +142,7 @@ async function handleMessage(message, sender) {
   if (message.type !== 'start') return undefined;
   if (current?.status.running) return { error: 'A fill is already in progress for this tab.' };
 
-  const status = { running: true, message: 'Reading questions…' };
+  const status = { running: true, runId: crypto.randomUUID(), message: 'Reading questions…' };
   const controller = new AbortController();
   jobs.set(message.tabId, { status, controller });
   if (message.mode === 'web') {
@@ -83,6 +151,19 @@ async function handleMessage(message, sender) {
     void fill(message, status, controller.signal);
   }
   return status;
+}
+
+async function fullQuestions(tabId, url) {
+  if (!GOOGLE_FORM_RE.test(url)) throw Error('Open a Google Form to read all sections.');
+  const current = await runInTab(tabId, googleSection, []);
+  if (current?.url !== url || !/^\d+$/.test(current.section)) {
+    throw Error('Cannot identify this section. Turn off Auto-next to use the current page.');
+  }
+  const template = await exportForm(tabId, url);
+  const visible = await runInTab(tabId, scanFields, [null, current, null, false, false, url]);
+  const remaining = template.questions.filter(q => q.section > Number(current.section) + 1
+    && !['file', 'unsupported'].includes(q.type));
+  return [...visible, ...remaining];
 }
 
 async function savedStatus(tabId) {
@@ -111,24 +192,79 @@ async function exportForm(tabId, sharedUrl = null) {
 async function runInTab(tabId, func, args) {
   const [frame] = await browser.scripting.executeScript({ target: { tabId }, func, args });
   if (frame?.error) throw new Error(frame.error.message || String(frame.error));
-  if (frame?.result === null && (func === scanFields || func === applyFields)) {
+  if (frame?.result === null && (func === scanFields || func === applyFields || func === reviewFields)) {
     throw Error('Could not verify the form. Check for changes and scan again.');
   }
   if (frame?.result === undefined) throw new Error('Cannot access this tab. Open a regular form page.');
   return frame.result;
 }
 
+const scans = new Map();
+
+async function refreshBadge(tabId, currentTab) {
+  if (!browser.action?.setBadgeText) return;
+  const scan = Symbol();
+  scans.set(tabId, scan);
+  let count;
+  try {
+    const tab = currentTab ?? await browser.tabs.get(tabId);
+    const site = sitePattern(tab.url);
+    const key = 'detect:' + site;
+    if (site && tab.status === 'complete' && (await browser.storage.local.get(key))[key]
+        && await browser.permissions.contains({ origins: [site] })) {
+      count = await runInTab(tabId, scanFields, [null, null, null, false, false, tab.url, false, true]);
+    }
+  } catch {
+    // Navigation, inaccessible pages and ambiguous forms have no count.
+  }
+  if (scans.get(tabId) !== scan) return;
+  scans.delete(tabId);
+  const reviewing = mcp.review && mcp.tab?.id === tabId;
+  await browser.action.setBadgeText({ tabId, text: reviewing ? '!' : count ? String(count) : null }).catch(() => {});
+}
+
+browser.tabs.onUpdated?.addListener((tabId, change, tab) => {
+  if (change.status || change.url) void refreshBadge(tabId, tab);
+});
+browser.tabs.onActivated?.addListener(({ tabId }) => void refreshBadge(tabId));
+browser.storage.onChanged?.addListener(async (changes, area) => {
+  if (area !== 'local') return;
+  for (const key of Object.keys(changes)) {
+    if (!key.startsWith('detect:')) continue;
+    const tabs = await browser.tabs.query(changes[key].newValue ? { url: key.slice(7) } : {});
+    for (const tab of tabs) {
+      if (!tab.url || key === 'detect:' + sitePattern(tab.url)) void refreshBadge(tab.id, tab);
+    }
+  }
+});
+
+browser.permissions?.onRemoved?.addListener(async ({ origins }) => {
+  if (origins?.length) await browser.storage.local.remove(origins.map(site => 'detect:' + site));
+});
+
+async function notifyCompletion(filled, total) {
+  if (!browser.notifications?.create || !await browser.permissions.contains({ permissions: ['notifications'] })) return;
+  await browser.notifications.create({
+    type: 'basic', iconUrl: browser.runtime.getURL('icon.png'),
+    title: filled === total ? 'AutoQuiz finished' : 'AutoQuiz finished with unanswered questions',
+    message: `Filled ${filled} of ${total} detected questions. Review the form before submitting.`,
+  });
+}
+
 browser.tabs.onRemoved.addListener(tabId => {
+  scans.delete(tabId);
   jobs.get(tabId)?.controller.abort();
   if (mcp.tab?.id === tabId) {
     if (mcp.links) mcp.tab = null;
     else void disconnectMcp();
   }
   jobs.delete(tabId);
+  void session.remove('hybrid:' + tabId).catch(console.error);
+  void session.remove('followup:' + tabId).catch(console.error);
   void session.remove(statusKey(tabId)).catch(console.error);
 });
 
-async function fill({ tabId, mode, model, apiKey, autoNext, answers: suppliedAnswers, review, automatic }, job, signal) {
+async function fill({ tabId, mode, model, apiKey, autoNext, answers: suppliedAnswers, review, automatic, webQuestions, url, profile, memory, smart, batch }, job, signal) {
   const saveStatus = () => {
     if (jobs.get(tabId)?.status === job) void session.set({ [statusKey(tabId)]: job }).catch(console.error);
   };
@@ -138,10 +274,19 @@ async function fill({ tabId, mode, model, apiKey, autoNext, answers: suppliedAns
   let total = 0;
   let filled = 0;
   try {
-    const supplied = mode === 'file' ? indexAnswers(suppliedAnswers, { matchSection: true }) : null;
+    const supplied = mode === 'file';
+    if (supplied && suppliedAnswers === undefined) throw Error('Choose a JSON answer file or a profile first.');
+    const lookup = savedLookup(suppliedAnswers, memory, smart);
+    const scoped = profile || memory?.length || (!supplied && suppliedAnswers);
+    if (scoped && (!formScope(url) || (await browser.tabs.get(tabId)).url !== url)) throw Error('Reopen AutoQuiz on the original form.');
     const config = supplied ? null : validateModelOptions({ provider: mode, model, apiKey });
     const script = async (func, ...args) => {
-      signal.throwIfAborted();
+      await resumePoint(job, signal);
+      if (scoped && func === scanFields) {
+        const tab = await browser.tabs.get(tabId);
+        if (formScope(tab.url) !== formScope(url)) throw Error('The form changed. Scan again.');
+        args.push(false, tab.url);
+      }
       if (review || automatic) {
         const tab = await sharedTab();
         if (func === scanFields) args.push(false, tab.url, true);
@@ -149,10 +294,23 @@ async function fill({ tabId, mode, model, apiKey, autoNext, answers: suppliedAns
       }
       signal.throwIfAborted();
       const result = await runInTab(tabId, func, args);
+      if (func === applyFields || (func === scanFields && args[2])) {
+        recordSection(job, result);
+        for (const row of result.skipped) {
+          if (row.reason === 'No answer supplied') row.reason = signal.aborted ? 'Fill cancelled'
+            : supplied ? (webQuestions ? 'Skipped in review' : 'No matching answer in key') : 'Model supplied no answer';
+        }
+      }
       signal.throwIfAborted();
       return result;
     };
+    if (webQuestions) {
+      const actual = await fullQuestions(tabId, url);
+      const signature = rows => rows.map(row => JSON.stringify(row, Object.keys(row).sort())).join('\n');
+      if (signature(actual) !== signature(webQuestions)) throw Error('Form changed. Copy a fresh prompt from this form.');
+    }
     let current = autoNext ? await script(googleSection) : null;
+    if (webQuestions && current?.url !== url) throw Error('The form changed. Scan again.');
     if (autoNext && !current?.formId) throw new Error(current?.stopped || 'Wait for the Google Form to load.');
     const visited = new Set();
     while (true) {
@@ -170,35 +328,41 @@ async function fill({ tabId, mode, model, apiKey, autoNext, answers: suppliedAns
       if (questions.length > MAX_QUESTIONS) throw new Error('This section exceeds the 80-question limit.');
       const answers = [];
       const prefix = section ? `Section ${section}. ` : '';
+      const pending = [];
       for (const [index, data] of questions.entries()) {
-        signal.throwIfAborted();
-        const progress = `${prefix}Checking question ${index + 1} of ${questions.length}…`;
-        job.message = progress;
-        const key = questionKey(data.question);
-        const value = supplied?.get(sectionQuestionKey(data.question, data.section)) ?? supplied?.get(key);
-        if (supplied && value === undefined) {
-          if (review || automatic) job.checked = index + 1;
+        const value = profileValue(data, profile) || lookup(data);
+        if (value !== undefined) {
+          answers.push([index, validateAnswer(answerByLabel(value, data), data)]);
+        } else if (supplied || personalType(data)) {
           continue;
-        }
-        let raw;
-        if (supplied) raw = answerByLabel(value, data);
-        else if (data.type === 'date' && /^(?:(?:enter|provide) )?(?:what is )?today['’]s date[.?]?$/.test(key)) {
+        } else if (data.type === 'date' && /^(?:(?:enter|provide) )?(?:what is )?today['’]s date[.?]?$/.test(questionKey(data.question))) {
           const now = new Date();
-          raw = [now.getFullYear(), now.getMonth() + 1, now.getDate()]
-            .map(value => String(value).padStart(2, '0')).join('-');
-        } else {
-          raw = await ask(config, data.question, data, {
-            signal,
-            onRetry(seconds) {
-              job.message = `${progress} Groq rate limit. Retrying at ${new Date(Date.now() + seconds * 1000).toLocaleTimeString()}.`;
-            },
-          });
-          signal.throwIfAborted();
-        }
-        const answer = validateAnswer(raw, data);
-        if (answer !== null) answers.push([index, answer]);
-        if (review || automatic) job.checked = index + 1;
+          answers.push([index, [now.getFullYear(), now.getMonth() + 1, now.getDate()]
+            .map(value => String(value).padStart(2, '0')).join('-')]);
+        } else pending.push(index);
       }
+      const size = batch ? 5 : 1;
+      if (review || automatic) job.checked = questions.length - pending.length;
+      for (let offset = 0; offset < pending.length; offset += size) {
+        await resumePoint(job, signal);
+        const indexes = pending.slice(offset, offset + size);
+        const end = offset + indexes.length;
+        const progress = `${prefix}Checking question${indexes.length > 1 ? 's' : ''} ${offset + 1}${indexes.length > 1 ? '–' + end : ''} of ${pending.length}…`;
+        job.message = progress;
+        const raw = await askBatch(config, indexes.map(i => questions[i]), {
+          signal, beforeSend: () => resumePoint(job, signal),
+          onRetry(seconds) {
+            job.message = `${progress} Groq rate limit. Retrying at ${new Date(Date.now() + seconds * 1000).toLocaleTimeString()}.`;
+          },
+        });
+        signal.throwIfAborted();
+        indexes.forEach((index, i) => {
+          const answer = validateAnswer(raw[i], questions[index]);
+          if (answer !== null) answers.push([index, answer]);
+        });
+        if (review || automatic) job.checked += indexes.length;
+      }
+      answers.sort(([a], [b]) => a - b);
       if (review && (answers.length || autoNext)) {
         job.message = 'Open AutoQuiz on the shared tab to review this section.';
         await review(answers.map(([index, value]) => {
@@ -208,13 +372,17 @@ async function fill({ tabId, mode, model, apiKey, autoNext, answers: suppliedAns
         signal.throwIfAborted();
       }
       job.message = `${prefix}Applying answers…`;
-      filled += (current || review || automatic)
+      const applied = (current || review || automatic)
         ? await script(scanFields, token, current, { questions, answers }, true)
         : await script(applyFields, token, answers);
+      if (!supplied) for (const row of applied.skipped) {
+        if (personalType(questions[row.index]) && row.reason === 'Model supplied no answer') row.reason = 'Personal field left for you';
+      }
+      filled += applied.filled;
       if (review || automatic) job.filled = filled;
       if (!autoNext) break;
       const result = await script(googleSection, current.formId, current.section);
-      if (result.stopped) throw new Error(result.stopped);
+      if (result.stopped) throw new Error(`Filled ${filled} of ${total} detected questions. ${result.stopped}`);
       if (result.advanced) job.message = 'Waiting for the next section…';
       const next = result.advanced ? await waitForSection(script, googleSection, current, () => wait(300, signal)) : result;
       if (next.invalid) {
@@ -225,6 +393,7 @@ async function fill({ tabId, mode, model, apiKey, autoNext, answers: suppliedAns
       if (visited.has(current.section)) throw new Error('This section was already visited. Review the form.');
     }
     job.message = `Filled ${filled} of ${total} detected questions. Review the form before submitting.`;
+    void notifyCompletion(filled, total).catch(console.error);
     return { ok: true, message: job.message, filled, total };
   } catch (error) {
     job.message = signal.aborted ? 'Cancelled. Review any answers already filled.'
@@ -234,7 +403,8 @@ async function fill({ tabId, mode, model, apiKey, autoNext, answers: suppliedAns
     return { ok: false, message: job.message, filled: Math.max(filled, job.filled ?? 0), total };
   } finally {
     clearInterval(checkpoint);
-    job.running = false;
+    void refreshBadge(tabId);
+    job.running = job.paused = false;
     job.cancelling = false;
     saveStatus();
   }
@@ -478,7 +648,7 @@ async function handleMcpCommand(action, params = {}) {
   }
   const tab = await sharedTab();
   if (action === 'tab-info') {
-    return { id: tab.id, title: tab.title, url: tab.url, status: mcp.job?.status };
+    return { id: tab.id, title: tab.title, url: tab.url, status: mcp.job && { ...mcp.job.status, reports: undefined, runId: undefined } };
   }
   if (action === 'scan') {
     if (params.exportAll) {
@@ -499,7 +669,7 @@ async function handleMcpCommand(action, params = {}) {
     }
     const autoNext = mcp.autoNext && (params.autoNext ?? automatic);
     if (params.autoNext && !autoNext) throw new Error('Auto-next was not authorized when sharing this form.');
-    const status = { running: true, message: 'Reading questions…', scanId: params.scanId, sections };
+    const status = { running: true, runId: crypto.randomUUID(), message: 'Reading questions…', scanId: params.scanId, sections };
     const controller = new AbortController();
     const job = { status, controller, id: crypto.randomUUID() };
     jobs.set(tab.id, job);
@@ -513,6 +683,7 @@ async function handleMcpCommand(action, params = {}) {
         signal.removeEventListener('abort', cancel);
         mcp.review = null;
         void browser.action?.setBadgeText?.({ text: '' });
+        void refreshBadge(tab.id);
         if (approved) resolve();
         else reject(new Error('Review declined or expired. No further answers applied.'));
       }
@@ -521,6 +692,7 @@ async function handleMcpCommand(action, params = {}) {
       signal.addEventListener('abort', cancel, { once: true });
       mcp.review = { id, finish, data: { id, items, advance, provider } };
       void browser.action?.setBadgeText?.({ text: '!' });
+      void browser.action?.setBadgeText?.({ tabId: tab.id, text: '!' });
     });
     async function start() {
       if (mode !== 'file') {
@@ -575,13 +747,16 @@ async function applyWebReply({ tabId, url, questions, answers }, status, signal)
   jobs.get(tabId).token = token;
   try {
     signal.throwIfAborted();
-    const filled = await runInTab(tabId, scanFields, [token, null, { questions, answers }, true, false, url]);
+    const result = await runInTab(tabId, scanFields, [token, null, { questions, answers }, true, false, url]);
+    const filled = recordSection(status, result);
     signal.throwIfAborted();
+    void notifyCompletion(filled, questions.length).catch(console.error);
     status.message = `Filled ${filled} of ${questions.length} questions. Review the page before continuing.`;
   } catch (error) {
     status.message = signal.aborted ? 'Cancelled. Review any answers already filled.' : error.message;
   } finally {
-    status.running = status.cancelling = false;
+    void refreshBadge(tabId);
+    status.running = status.paused = status.cancelling = false;
     if (jobs.get(tabId)?.status === status) await session.set({ [statusKey(tabId)]: status }).catch(console.error);
   }
 }

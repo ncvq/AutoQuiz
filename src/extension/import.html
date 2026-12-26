@@ -8,7 +8,10 @@
   <header class="brand"><h1>Import answer key</h1></header>
   <div class="import-actions">
     <label for="fileInput">JSON answer file</label>
-    <input id="fileInput" type="file" accept=".json,application/json">
+    <div class="dropzone">
+      <strong>Drop one JSON answer key here</strong>
+      <input id="fileInput" disabled type="file" accept=".json,application/json">
+    </div>
     <button type="button" id="close">Cancel</button>
   </div>
   <p role="status" aria-live="polite" hidden></p>

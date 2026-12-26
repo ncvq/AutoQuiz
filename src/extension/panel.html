@@ -7,18 +7,39 @@
 <main>
   <header class="brand">
     <h1><span aria-hidden="true">&gt;</span> AutoQuiz</h1>
+    <button id="quick" class="primary" hidden>Quick Fill · JSON</button>
+    <button id="setup">Setup</button>
   </header>
+  <p role="status" aria-live="polite">Ready. Review answers before submitting.</p>
+  <details id="report" hidden>
+    <summary></summary>
+    <div id="sectionResults"></div>
+    <p>Actions apply to this section only. Undo keeps manual edits.</p>
+    <div class="file-actions">
+      <button id="retryFields">Retry failed answers</button>
+      <button id="undo">Undo last fill</button>
+    </div>
+  </details>
   <form>
     <fieldset aria-label="Answer source">
       <div class="modes">
-        <label><input type="radio" name="mode" value="ollama" checked><span>Local</span></label>
+        <label><input type="radio" name="mode" value="file" checked><span>Answer key</span></label>
         <label><input type="radio" name="mode" value="cloud"><span>Cloud</span></label>
-        <label><input type="radio" name="mode" value="file"><span>Answer key</span></label>
-        <label><input type="radio" name="mode" value="mcp"><span>MCP</span></label>
       </div>
+      <button type="button" id="fillOptions">Fill options</button>
+      <details id="advanced">
+        <summary>Advanced settings</summary>
+        <div class="modes">
+          <label><input type="radio" name="mode" value="ollama"><span>Local</span></label>
+          <label><input type="radio" name="mode" value="mcp"><span>MCP</span></label>
+        </div>
+      </details>
       <fieldset id="ollama">
         <label for="model">Ollama model</label>
-        <input id="model" value="qwen2.5:3b" required>
+        <input id="model" list="localModels" value="qwen2.5:3b" required>
+        <datalist id="localModels"></datalist>
+        <button type="button" id="detectModels">Detect models</button>
+        <p id="modelStatus">Choose an installed model or enter its name.</p>
         <p>Uses Ollama at 127.0.0.1:11434.</p>
       </fieldset>
       <fieldset id="cloud" hidden disabled>
@@ -45,33 +66,45 @@
           <option value="json">JSON file</option>
           <option value="chatgpt">ChatGPT (web)</option>
           <option value="claude">Claude (web)</option>
+          <option value="gemini">Gemini (web)</option>
           <option value="other">Other web chat</option>
         </select>
         <div id="jsonKey">
         <div class="file-actions" id="savedFile" hidden>
           <p id="filename"></p>
+          <button type="button" id="editKey">Edit</button>
           <button type="button" id="removeFile" aria-label="Remove saved answer file">Remove</button>
         </div>
-        <button type="button" id="chooseFile">Choose JSON file</button>
-        <button type="button" id="export">Export blank answer key</button>
+        <div class="dropzone">
+          <button type="button" id="chooseFile">Choose JSON file</button>
+          <p>or drop one JSON answer key here</p>
+        </div>
+        <button type="button" id="export">Export answer key</button>
         </div>
         <div id="web" hidden>
           <div id="webSteps">
+            <button type="button" id="resetPrompt" hidden>Discard follow-up and start over</button>
             <label for="manualPrompt" id="promptLabel">1. Copy the prompt</label>
             <textarea readonly id="manualPrompt" rows="3" placeholder="Reading unanswered questions…" spellcheck="false"></textarea>
             <div class="chat-actions">
-              <button type="button" id="copyPrompt" class="primary" disabled>Copy prompt</button>
-              <button type="button" id="openChat">Open chat</button>
+              <button type="button" id="copyPrompt" disabled>Copy prompt</button>
+              <button type="button" id="openChat" class="primary">Open chat</button>
             </div>
-            <strong>2. Paste and send in chat</strong>
-            <p>Manual transfer only. Copy the full reply back here.</p>
+            <div id="transfer">
+              <strong>2. Paste and send in chat</strong>
+              <p>Copy the full reply back here. Pasting opens review.</p>
+            </div>
             <label for="reply">3. Paste the reply</label>
             <textarea id="reply" rows="2" spellcheck="false" placeholder="Paste your assistant’s answer block"></textarea>
             <button type="button" id="preview" class="primary" disabled>Review answers</button>
           </div>
           <div id="webReview" hidden>
             <strong id="webCount"></strong>
+            <p>Expand an answer to edit it. Clear it to skip.</p>
             <ol id="webItems"></ol>
+            <label id="rememberOption"><input type="checkbox" id="remember"> Remember reviewed answers for this form</label>
+            <p id="memoryNote">Excludes recognized personal details. Stored locally when you apply.</p>
+            <button type="button" id="retryMissing" hidden>Ask about missing answers</button>
             <div class="file-actions">
               <button type="button" id="editReply">Back</button>
               <button type="button" id="applyWeb" class="primary">Apply answers</button>
@@ -119,7 +152,7 @@
             <label for="mcpToken">2. Paste your private pairing code</label>
             <input id="mcpToken" type="password" autocomplete="off" placeholder="Pairing code">
             <details id="advancedBridge">
-              <summary>Advanced settings</summary>
+              <summary>Bridge settings</summary>
               <label for="mcpUrl">Local bridge address</label>
               <input id="mcpUrl" value="http://127.0.0.1:39481" spellcheck="false">
             </details>
@@ -179,10 +212,52 @@
     </section>
     <div class="fill-actions">
       <button type="submit" disabled>Fill unanswered fields</button>
+      <button type="button" id="pause" hidden>Pause</button>
       <button type="button" id="cancel" hidden>Cancel</button>
     </div>
   </form>
-  <p role="status" aria-live="polite">Ready. Review answers before submitting.</p>
+  <label id="detectOption" hidden><input type="checkbox" id="detect"> Show unanswered count on <span></span></label>
+  <dialog id="options" aria-labelledby="optionsTitle">
+    <form method="dialog">
+      <strong id="optionsTitle">Fill options</strong>
+      <label for="activeProfile">Personal profile for this popup</label>
+      <select id="activeProfile"></select>
+      <p>Manage profiles in Setup. Selected details go to matching fields on this form.</p>
+      <label><input id="hybrid" type="checkbox"> Use saved answers first on this form</label>
+      <p id="savedHint"></p>
+      <label><input id="smart" type="checkbox"> Match minor wording changes</label>
+      <label><input id="batch" type="checkbox"> Group up to five questions per AI request</label>
+      <p>Batching applies to Local and Cloud. These options do not affect MCP.</p>
+      <div class="file-actions">
+        <button value="cancel">Cancel</button>
+        <button value="save" class="primary">Apply options</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="keyEditor" aria-labelledby="editorTitle">
+    <form method="dialog" autocomplete="off">
+      <strong id="editorTitle">Edit saved answer key</strong>
+      <p>Expand an answer to edit it. Saving changes only the browser copy.</p>
+      <ol id="keyItems"></ol>
+      <p role="alert"></p>
+      <div class="file-actions">
+        <button value="cancel" formnovalidate>Cancel</button>
+        <button value="save" class="primary">Save answers</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="personal" aria-labelledby="personalTitle">
+    <form method="dialog" autocomplete="off">
+      <strong id="personalTitle">Add personal details?</strong>
+      <p id="personalNote"></p>
+      <div id="personalFields"></div>
+      <button class="primary" value="include"></button>
+      <div class="file-actions">
+        <button value="skip" formnovalidate></button>
+        <button value="cancel" formnovalidate>Cancel</button>
+      </div>
+    </form>
+  </dialog>
 </main>
 <script type="module" src="panel.js"></script>
 </html>

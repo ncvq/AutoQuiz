@@ -73,7 +73,9 @@ For Chrome, Chromium, Firefox or Zen, no API key, terminal or model is needed. U
 
 ## Choose an answer source
 
-Open the form in a signed-in tab and click **AutoQuiz**. Choose one tab in the popup.
+In the development version, a fresh install opens a built-in setup page. Choose an answer source or skip setup to start with JSON. Reopen it with **Setup** in the popup. Updates keep your saved settings. Web chat and JSON require only the extension.
+
+Open the form in a signed-in tab and click **AutoQuiz**. Expand **Advanced settings** for Local and MCP. The packaged 1.9.0 version still shows all four tabs directly.
 
 | Tab | What you need | How to run |
 | --- | --- | --- |
@@ -83,13 +85,30 @@ Open the form in a signed-in tab and click **AutoQuiz**. Choose one tab in the p
 | **Answer key** | [A web chat](#web-chat) | Choose ChatGPT, Claude or another chat, copy the prompt, paste the reply back and choose **Review answers → Apply answers**. |
 | **MCP** | [Antigravity, Cursor and other local clients](#watch-a-local-assistant-fill-a-form), [Codex](#connect-codex), [Claude Desktop](#connect-claude-desktop) or an [experimental web connector](#web-mcp) | Choose the assistant, pair it using the [setup guide](#find-your-mcp-setup), then connect and ask it to fill the form. |
 
+### Detection and notifications in the development version
+
+- **Show unanswered count** in the popup enables automatic detection for the displayed site. Approve access only on sites you trust. Pin the extension to see the number of supported unanswered questions on the current page. Counts refresh on page load, tab activation and after a fill. Revisit the tab after manual edits or late-loading questions. An empty badge can also mean the page could not be scanned. Turn the switch off on the same site to stop detection.
+- **Setup → Notify me when a fill finishes** enables browser notifications. Save preferences and allow notifications. A completed run reports the filled and detected counts, even if you closed the popup. Cancelled and failed runs stay silent. Open the popup for details.
+
 **During a fill** you can close the popup and reopen it on the same tab to check progress. **Cancel** stops further updates and keeps completed answers. An update already underway may finish.
 
-**Google Forms** enables **Auto-next** by default. Allow access to `docs.google.com` to follow **Next** or **Susunod** across sections, even when a section has no matches. AutoQuiz stops at validation errors, repeated sections or the final page. Turn Auto-next off to review one section at a time. Manual web chat works one page at a time.
+**Google Forms** enables **Auto-next** by default. Allow access to `docs.google.com` to follow **Next** or **Susunod** across sections, even when a section has no matches. AutoQuiz stops at validation errors, repeated sections or the final page. Turn Auto-next off to review one section at a time. The 1.9.0 release limits manual web chat to one page. The development version also supports multi-section chat prompts.
+
+### Pause, review and undo in the development version
+
+**Pause** stops the next field, model request or section change. An operation already in progress may finish. Reopen AutoQuiz on the same tab to **Resume** or **Cancel**. Pausing keeps the current run in memory. It cannot survive browser restarts.
+
+**Fill report** lists the number filled in each visited section and explains skipped questions. Actions apply only to the most recently processed section while it is still open.
+
+- **Jump** scrolls to a skipped field. Fill it manually if the key or model supplied no answer.
+- **Retry failed answers** retries rejected writes using the same validated answers. It skips fields that changed or succeeded, makes no new AI requests and leaves navigation to you. For a missing or incorrect answer, edit your key or use a fresh prompt and fill the remaining blanks.
+- **Undo last fill** restores unchanged native inputs, text areas, selects and supported checkboxes. It leaves edited fields, hosted radios and dropdowns without a reliable reset, and split times with a changed AM/PM setting alone. Review the restored count. Undo cannot recall data already saved by a website.
+
+Before clicking Next, AutoQuiz checks visible required controls, accessible groups and marked Google Forms questions. The site may enforce additional rules. Turn off Auto-next to review and undo each section individually. Reloading or leaving the page can invalidate report actions.
 
 ## Fill with your own answers
 
-On the form, open **AutoQuiz → Answer key → JSON file** and click **Export blank answer key**. For Google Forms, the export includes the respondent-visible question definitions for every section, including sections reached by branching. Other sites export the supported controls on the active page. The file contains question text, choices and blank answer slots. Existing responses, credentials and grading answers are excluded.
+On the form, open **AutoQuiz → Answer key → JSON file** and click **Export answer key** (**Export blank answer key** in 1.9.0). For Google Forms, the export includes the respondent-visible question definitions for every section, including sections reached by branching. Other sites export the supported controls on the active page. The development version offers optional fields for recognized personal questions such as full name, Gmail address, phone number and student ID. **Download with details** writes your entries into the matching JSON answers. Anyone with the file can read them. Choose **Download blank** before uploading a file to a chat. Unanswered slots stay null. Existing responses, credentials and grading answers are excluded.
 
 Edit the `answer` fields, then import the file using **Choose JSON file** or **Replace JSON file**. Return to the form, reopen AutoQuiz and click **Fill unanswered fields**. Use a string for text, numbers, dates, times and single choices. Use an array of displayed labels for multiple choices. Leave `null` to skip a question. Keep the question text and section numbers in place.
 
@@ -110,17 +129,36 @@ Edit the `answer` fields, then import the file using **Choose JSON file** or **R
 }
 ```
 
+In the development version, use **Edit** beside the saved filename to change the browser copy. Expand a question to change its text answer or select choices. Clear an answer to skip it. For older keys without choice lists, type the exact label, using one line per selection for arrays. Clearing an entry removes it from an older key. The original file on disk stays unchanged.
+
+**Quick Fill · JSON** applies your saved answer key from the popup even when another source is selected. It uses your Auto-next preference and never calls a model. Check the saved file before using it on a different form, especially when it contains personal details.
+
 The extension matches the section and case-insensitive question text in the exported format. If two questions have identical wording in a section, fill them manually. Earlier JSON files keyed by question text still work. The CLI uses question text and skips titles that match multiple questions in an exported file. Existing answers stay in place, and questions missing from the file are skipped. Matching runs locally without a model or API key. Review the filled fields and submit manually when ready.
+
+### Fill options in the development version
+
+- In **Setup → Personal profiles and answer memory**, save a named profile with any combination of full name, email, phone, student ID and section. Select it under **Fill options** each time you open the popup. Check the destination form first. For web chat, select it when you return to review the reply.
+- Check **Remember reviewed answers for this form** before applying a web chat review. AutoQuiz saves the reviewed answers locally and skips recognized personal fields. Clear them in Setup.
+- Enable **Use saved answers first on this form** to reuse the current JSON key and remembered answers before asking web chat, Local or Cloud for missing answers. This preference lasts for the form in this tab. A selected profile takes priority over matching JSON entries. Quick Fill uses JSON alone.
+- **Match minor wording changes** is optional. It handles wording such as “Please enter your city” versus “City” and skips ambiguous matches. Review the results before submitting.
+- Local and Cloud group up to five missing questions per request by default. Turn grouping off in **Fill options** if your model struggles with grouped questions. Under **Advanced settings → Local**, use **Detect models** to list installed Ollama models or type a name. A successful listing does not guarantee [permission to generate answers](#allowing-local-ollama-requests).
+
+Profiles, matching and answer memory need only the extension. These settings leave MCP unchanged.
 
 ## Web chat
 
 This is the simplest way to use ChatGPT or Claude in a browser. Only the browser extension is needed. No terminal, API key, companion or connector setup is required.
 
-1. Open the form and choose **AutoQuiz → Answer key**.
-2. Choose **ChatGPT** or **Claude** under **Source**. Check the prompt, click **Copy prompt**, then open your chat. If copying fails, use Ctrl+C or ⌘C on the selected prompt.
-3. Paste the prompt into a fresh chat and send it. Copy the complete answer block from the reply.
-4. Go back to the same form tab, reopen **Answer key**, paste the reply and choose **Review answers**. Select **Apply answers** only if the preview looks right.
-5. Repeat on each new page. If the questions or existing responses change, copy a fresh prompt. Submit manually.
+In the development version, follow these steps.
+
+1. Open the form and choose **AutoQuiz → Answer key**. Choose ChatGPT, Claude, Gemini or Other web chat.
+2. Review the prompt. On Google Forms, **Auto-next** includes unanswered questions on the current page and supported questions from later sections, including branches you may never reach. Turn it off to share just the current page. Other sites use the current page.
+3. Choose **Copy & open** for a listed chat or **Copy prompt** to open your own. If copying fails, press Ctrl+C or ⌘C on the selected prompt. Paste it into a fresh chat and send it.
+4. Copy the entire answer block. Reopen AutoQuiz on the same form tab and paste the reply. Review opens automatically on paste. You can also click **Review answers**. Enter or skip recognized personal details. Check the prompt for sensitive information since detection relies on common English labels and field types.
+5. Expand any question to edit its answer or clear it. **Ask about missing answers** creates a follow-up for unanswered non-personal questions. Copy it to chat and paste the new reply back. Earlier answers carry over in this tab’s browser session. Re-enter personal details at final review. **Discard follow-up** starts over.
+6. Choose **Apply answers**. Allow Google Forms access if requested. AutoQuiz follows the path determined by your answers, preserves existing responses and leaves submission to you. If questions change, copy a fresh prompt. For duplicate labels in the same section, turn off Auto-next and review one page at a time.
+
+In the packaged 1.9.0 version, choose **Copy prompt**, open the chat separately and paste the reply back for review on each page.
 
 The extension never reads your chat. You carry the prompt and reply between tabs. For automatic filling from a link, use the [web connector](#web-mcp).
 

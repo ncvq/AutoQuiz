@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -12,14 +12,22 @@ test('Chromium extension imports an answer key and fills the active tab', async 
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   execFileSync('unzip', ['-q', `releases/AutoQuiz-${manifest.version}.zip`, '-d', dir]);
   const context = await chromium.launchPersistentContext('', {
-    channel: 'chromium',
-    args: [`--disable-extensions-except=${dir}`, '--enable-unsafe-extension-debugging', `--load-extension=${dir}`],
+    channel: 'chromium', executablePath: process.env.FORM_SIFT_CHROMIUM,
+    ignoreDefaultArgs: ['--disable-extensions'],
+    args: process.env.FORM_SIFT_CHROMIUM ? ['--enable-unsafe-extension-debugging'] : [`--disable-extensions-except=${dir}`, '--enable-unsafe-extension-debugging', `--load-extension=${dir}`],
   });
   t.after(() => context.close());
   context.setDefaultTimeout(5000);
   const debug = await context.browser().newBrowserCDPSession();
+  if (process.env.FORM_SIFT_CHROMIUM) await debug.send('Extensions.loadUnpacked', { path: dir });
   const worker = context.serviceWorkers()[0] ?? await context.waitForEvent('serviceworker');
   const id = new URL(worker.url()).hostname;
+  if (existsSync(join(dir, 'welcome.html'))) {
+    const welcome = context.pages().find(page => page.url().endsWith('/welcome.html')) ?? await context.waitForEvent('page');
+    await welcome.selectOption('#source', 'json');
+    await welcome.click('[type=submit]');
+    await Promise.all([welcome.waitForEvent('close'), welcome.click('#finish', { noWaitAfter: true })]);
+  }
   const page = context.pages()[0];
   await page.route('https://demo.test/', route => route.fulfill({ path: 'examples/demo.html' }));
   await page.goto('https://demo.test/');
@@ -36,6 +44,7 @@ test('Chromium extension imports an answer key and fills the active tab', async 
   const picker = context.waitForEvent('page');
   await panel.locator('#chooseFile').click();
   const tab = await picker;
+  await tab.waitForSelector('#fileInput:enabled');
   await tab.locator('#fileInput').setInputFiles('examples/demo.answers.json');
   if (!tab.isClosed()) await tab.waitForEvent('close');
   await panel.close();

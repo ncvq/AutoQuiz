@@ -25,7 +25,10 @@
     "scripting",
     "storage"
   ],
+  "optional_permissions": ["notifications"],
   "optional_host_permissions": [
+    "https://*/*",
+    "http://*/*",
     "http://127.0.0.1/*",
     "https://api.groq.com/*",
     "https://generativelanguage.googleapis.com/*",

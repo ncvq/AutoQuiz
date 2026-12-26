@@ -175,7 +175,7 @@ test('Firefox background bridge connects, scans, fills without submitting, and d
             for (const [index, answer] of pending.answers) {
               filledValues[pending.questions[index].question] = answer;
             }
-            return [{ result: pending.answers.length }];
+            return [{ result: { filled: pending.answers.length, total: pending.questions.length, skipped: [], token: args[0] } }];
           }
           return [{
             result: [
@@ -185,7 +185,7 @@ test('Firefox background bridge connects, scans, fills without submitting, and d
         }
         if (func.name === 'applyFields') {
           filledValues['Capital of France?'] = args[1][0][1];
-          return [{ result: args[1].length }];
+          return [{ result: { filled: args[1].length, total: 1, skipped: [], token: args[0] } }];
         }
         throw new Error(`Unexpected injected function: ${func.name}`);
       },

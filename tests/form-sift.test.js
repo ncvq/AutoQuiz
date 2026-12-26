@@ -245,6 +245,96 @@ async function extensionRunner(t, page, beforeExecute) {
   return Object.assign(run, { send: (...args) => listener(...args), restart: () => load('restart') });
 }
 
+test('report jumps, retries only rejected fields and undoes only unchanged answers', async t => {
+  const browser = await chromium.launch({ executablePath: process.env.FORM_SIFT_CHROMIUM });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setContent(`<form>
+    <label>City <input id="city" oninput="window.writes=(window.writes||0)+1"></label>
+    <label>Country <input id="country"></label>
+    <label for="day">Day</label><select id="day"><option value="">Select</option><option>Today</option></select>
+    <label>Confirm <input id="confirm" type="checkbox"></label>
+    <div role="group"><div role="heading">Extras</div>
+    <div id="extra" role="checkbox" aria-label="Maps" aria-checked="false"
+      onclick="this.setAttribute('aria-checked', this.getAttribute('aria-checked')!=='true')">Maps</div></div>
+    <label>Retry <input id="retry" oninput="if(!window.ready)this.value=''"></label>
+    <label>Missing <input id="missing"></label></form>`);
+  const run = await extensionRunner(t, page);
+  assert.match(await run({ mode: 'file', autoNext: false, answers: {
+    City: 'Paris', Country: 'France', Day: 'Today', Confirm: 'Yes', Extras: ['Maps'], Retry: 'ok',
+  } }), /Filled 5 of 7/);
+  const status = await run.send({ type: 'status', tabId: 1 });
+  const [report] = status.reports;
+  assert.equal(report.undoable, 5);
+  assert.deepEqual(report.skipped.map(row => [row.question, row.retry]), [['Retry', true], ['Missing', false]]);
+  assert.doesNotMatch(JSON.stringify(status), /Paris|France/);
+  const action = (action, index) => run.send({ type: 'report', action, index, token: report.token, tabId: 1 });
+  await action('jump', 6);
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'missing');
+  await page.fill('#country', 'Manual');
+  await page.evaluate(() => { window.ready = true; });
+  await run.restart();
+  assert.match((await action('retry')).message, /filled 1 more/);
+  assert.equal(await page.evaluate(() => window.writes), 1);
+  assert.equal(await page.inputValue('#retry'), 'ok');
+  assert.match((await action('undo')).message, /Restored 5 of 6/);
+  assert.equal(await page.inputValue('#city'), '');
+  assert.equal(await page.inputValue('#country'), 'Manual');
+  assert.equal(await page.inputValue('#retry'), '');
+  assert.equal(await page.inputValue('#day'), '');
+  assert.equal(await page.isChecked('#confirm'), false);
+  assert.equal(await page.getAttribute('#extra', 'aria-checked'), 'false');
+  await page.reload();
+  await assert.rejects(action('jump', 6), /reloaded or changed/);
+});
+
+test('pause waits between fields, survives popup checks and allows resume or cancel', async t => {
+  const browser = await chromium.launch({ executablePath: process.env.FORM_SIFT_CHROMIUM });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setContent('<form><label>City<input id="city"></label><label>Country<input id="country"></label></form>');
+  const run = await extensionRunner(t, page);
+  let job;
+  const pause = paused => run.send({ type: 'pause', tabId: 1, runId: job.runId, paused });
+  await page.exposeFunction('pauseFill', () => pause(true));
+  await page.evaluate(() => document.querySelector('#city').oninput = () => window.pauseFill());
+  for (const cancel of [false, true]) {
+    await page.evaluate(() => document.querySelector('form').reset());
+    job = await run.send({ type: 'start', mode: 'file', tabId: 1, answers: { City: 'Paris', Country: 'France' } });
+    for (let i = 0; !job.paused && i < 100; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.ok((await run.send({ type: 'status', tabId: 1 })).paused);
+    await new Promise(resolve => setTimeout(resolve, 250));
+    assert.equal(await page.inputValue('#country'), '');
+    if (cancel) await run.send({ type: 'cancel', tabId: 1 });
+    else await pause(false);
+    for (let i = 0; job.running && i < 100; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(job.running, false);
+    assert.equal(await page.inputValue('#country'), cancel ? '' : 'France');
+    assert.equal(job.reports[0].filled, cancel ? 1 : 2);
+  }
+});
+
+test('Auto-next checks native and accessible required fields before clicking Next', async t => {
+  const browser = await chromium.launch({ executablePath: process.env.FORM_SIFT_CHROMIUM });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const url = 'https://docs.google.com/forms/d/e/required/viewform';
+  await page.route(url, route => route.fulfill({ contentType: 'text/html', body: `
+    <form action="/forms/d/e/required/formResponse">
+      <input type="hidden" name="pageHistory" value="0">
+      <label>City<input id="city" required></label>
+      <div role="radiogroup" aria-required="true"><div role="heading">Pick</div>
+        <div role="radio" aria-checked="false" aria-label="Yes">Yes</div></div>
+      <button type="button" onclick="window.advanced=true">Next</button>
+    </form>` }));
+  await page.goto(url);
+  const run = await extensionRunner(t, page);
+  assert.match(await run({ mode: 'file', answers: {} }), /Required answer/);
+  await page.fill('#city', 'Paris');
+  assert.match(await run({ mode: 'file', answers: {} }), /Required answer/);
+  assert.equal(await page.evaluate(() => window.advanced), undefined);
+});
+
 test('Google Forms follows Next across documents and leaves submission and invalid sections alone', async (t) => {
   const browser = await chromium.launch({ executablePath: process.env.FORM_SIFT_CHROMIUM });
   t.after(() => browser.close());
@@ -321,6 +411,86 @@ test('Groq retries the same question after a rate limit and stops on prolonged l
   assert.deepEqual(waits, [2, 10, 20, 40]);
 });
 
+test('detection counts only opted-in unanswered fields and completion reports counts only', async t => {
+  const browser = await chromium.launch({ executablePath: process.env.FORM_SIFT_CHROMIUM });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.route('https://form.test/', route => route.fulfill({ contentType: 'text/html',
+    body: '<form><label>City <input></label><label>Country <input></label><label>Name <input value="Saved"></label></form>' }));
+  await page.goto('https://form.test/');
+  const run = await extensionRunner(t, page);
+  const api = globalThis.browser;
+  let enabled = false;
+  let granted = false;
+  let update;
+  const badges = [];
+  const notifications = [];
+  api.tabs.onUpdated = { addListener(fn) { update = fn; } };
+  api.storage.local = { get: async key => ({ [key]: enabled && key === 'detect:https://form.test/*' }) };
+  api.permissions = { contains: async () => granted };
+  api.runtime.getURL = name => name;
+  api.action = { setBadgeText: async badge => badges.push(badge) };
+  api.notifications = { create: async data => notifications.push(data) };
+  await run.restart();
+  const checkBadge = async expected => {
+    const length = badges.length;
+    update(1, { status: 'complete' }, { status: 'complete', url: page.url() });
+    for (let i = 0; badges.length === length && i < 100; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.deepEqual(badges.at(-1), { tabId: 1, text: expected });
+  };
+  await checkBadge(null);
+  enabled = true;
+  await checkBadge(null);
+  granted = true;
+  await page.evaluate(() => { window.formSiftRun = { token: 'active' }; });
+  await checkBadge('2');
+  assert.equal(await page.evaluate(() => window.formSiftRun.token), 'active');
+  await run({ mode: 'file', autoNext: false, answers: { City: 'Paris' } });
+  assert.equal(notifications.length, 1);
+  assert.match(notifications[0].message, /Filled 1 of 2/);
+  assert.doesNotMatch(JSON.stringify(notifications), /City|Paris|Saved|form.test/);
+  await checkBadge('1');
+  granted = false;
+  await run({ mode: 'file', autoNext: false, answers: { Country: 'France' } });
+  granted = true;
+  assert.match(await run({ mode: 'file', autoNext: false, answers: {} }), /No supported/);
+  assert.equal(notifications.length, 1);
+  await checkBadge(null);
+});
+
+test('setup saves advanced preferences and restores them when reopened', async t => {
+  const browser = await chromium.launch({ executablePath: process.env.FORM_SIFT_CHROMIUM });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.route('https://popup.test/*', route => route.fulfill({ path: 'src/extension' + new URL(route.request().url()).pathname }));
+  await page.addInitScript(() => {
+    window.browser = { permissions: {
+      contains: async () => Boolean(localStorage.notifications),
+      request: async () => Boolean(localStorage.notifications = 'yes'),
+      remove: async () => delete localStorage.notifications,
+    }, storage: { local: {
+      get: async () => JSON.parse(localStorage.data ?? '{}'),
+      set: async data => { localStorage.data = JSON.stringify(data); },
+    } } };
+  });
+  await page.goto('https://popup.test/welcome.html');
+  assert.equal(await page.inputValue('#source'), 'chatgpt');
+  assert.ok(await page.isVisible('#auto'));
+  await page.selectOption('#source', 'ollama');
+  await page.uncheck('#auto input');
+  await page.check('#notify');
+  await page.click('[type=submit]');
+  await page.waitForSelector('#finish');
+  await page.reload();
+  assert.equal(await page.inputValue('#source'), 'ollama');
+  assert.equal(await page.isChecked('#auto input'), false);
+  assert.ok(await page.isChecked('#notify'));
+  await page.uncheck('#notify');
+  await page.click('[type=submit]');
+  await page.waitForSelector('#finish');
+  assert.equal(await page.evaluate(() => localStorage.notifications), undefined);
+});
+
 test('narrow popup fits all modes and requests authentication only for Cloud', async t => {
   const browser = await chromium.launch({ executablePath: process.env.FORM_SIFT_CHROMIUM });
   t.after(() => browser.close());
@@ -337,6 +507,8 @@ test('narrow popup fits all modes and requests authentication only for Cloud', a
   });
   await page.goto('https://popup.test/panel.html');
   await page.setViewportSize({ width: 320, height: 640 });
+  assert.ok(await page.isHidden('#advanced .modes'));
+  await page.click('#advanced summary');
   for (const mode of ['MCP', 'Answer key', 'Local', 'Cloud']) {
     await page.getByText(mode, { exact: true }).click();
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), mode);
@@ -763,7 +935,11 @@ test('Cancel stops a request and a Groq retry, and the popup can start another f
   await popup.addInitScript(url => {
     window.browser = {
       tabs: { query: async () => [{ id: 1, url }] },
-      storage: { local: { get: async () => ({}), set: async () => {}, onChanged: { addListener() {} } } },
+      storage: { local: {
+        get: async () => JSON.parse(localStorage.data ?? '{}'),
+        set: async data => { localStorage.data = JSON.stringify({ ...await browser.storage.local.get(), ...data }); },
+        onChanged: { addListener() {} },
+      } },
       permissions: { request: async () => true },
       runtime: { sendMessage: msg => window.extensionMessage(msg) },
     };
@@ -878,7 +1054,7 @@ test('exports all Google Forms sections and retains imported answer keys across 
   const openImporter = name => Promise.all([
     popup.waitForEvent('popup'),
     popup.getByRole('button', { name }).click(),
-  ]).then(([importer]) => importer);
+  ]).then(async ([importer]) => { await importer.waitForSelector('#fileInput:enabled'); return importer; });
   const upload = (importer, name, body) => importer.getByLabel('JSON answer file').setInputFiles({
     name, mimeType: 'application/json', buffer: Buffer.from(body),
   });
@@ -886,9 +1062,18 @@ test('exports all Google Forms sections and retains imported answer keys across 
   await popup.getByText('Answer key', { exact: true }).click();
   const fill = popup.getByRole('button', { name: 'Fill unanswered fields' });
   assert.equal(await fill.isEnabled(), false);
+  await popup.click('#export');
+  assert.equal(await popup.inputValue('#personal input'), '');
+  await popup.fill('#personal input', 'test@example.org');
+  const [personalized] = await Promise.all([popup.waitForEvent('download'), popup.click('[value=include]')]);
+  const chunks = [];
+  for await (const chunk of await personalized.createReadStream()) chunks.push(chunk);
+  assert.equal(JSON.parse(Buffer.concat(chunks)).questions[0].answer, 'test@example.org');
+  await popup.click('#export');
+  assert.equal(await popup.inputValue('#personal input'), '');
   const [download] = await Promise.all([
     popup.waitForEvent('download'),
-    popup.getByRole('button', { name: 'Export blank answer key' }).click(),
+    popup.click('[value=skip]'),
   ]);
   assert.equal(download.suggestedFilename(), 'autoquiz-answer-key.json');
   const parts = [];
@@ -906,18 +1091,25 @@ test('exports all Google Forms sections and retains imported answer keys across 
   ]);
   await openPanel();
   await popup.getByText(download.suggestedFilename(), { exact: true }).waitFor();
+  await popup.click('#editKey');
+  await popup.locator('#keyItems summary').last().click();
+  await popup.locator('#keyItems textarea').last().fill('Canada');
+  await popup.click('#keyEditor [value=save]');
+  await popup.getByText(/Saved changes/).waitFor();
   const replacement = await openImporter('Replace JSON file');
   await upload(replacement, 'invalid.json', '{');
-  assert.match(await replacement.getByRole('status').textContent(), /Choose a valid JSON/);
+  await replacement.getByText(/Choose a valid JSON/).waitFor();
   await Promise.all([
     replacement.waitForEvent('close'),
     replacement.getByRole('button', { name: 'Cancel' }).click({ noWaitAfter: true }),
   ]);
   await popup.reload();
   await popup.getByText(download.suggestedFilename(), { exact: true }).waitFor();
-  await fill.click();
+  await popup.getByText('Cloud', { exact: true }).click();
+  await popup.click('#quick');
   await popup.waitForFunction(() => document.querySelector('[role=status]').textContent.includes('Filled 1 of 1'));
-  assert.equal(await page.getByLabel('Country').inputValue(), 'Philippines');
+  assert.equal(await page.getByLabel('Country').inputValue(), 'Canada');
+  await popup.getByText('Answer key', { exact: true }).click();
   assert.equal(await page.getByLabel('Email').inputValue(), 'private@example.test');
   await run.restart();
   await popup.reload();
@@ -927,6 +1119,22 @@ test('exports all Google Forms sections and retains imported answer keys across 
   await popup.getByRole('button', { name: 'Choose JSON file' }).waitFor();
   assert.equal(await fill.isEnabled(), false);
   assert.equal(await popup.evaluate(async () => (await browser.storage.local.get()).answerFile), undefined);
+  const drop = (target, ...contents) => target.locator('.dropzone').evaluate((zone, files) => {
+    const dataTransfer = new DataTransfer();
+    for (const text of files) dataTransfer.items.add(new File([text], 'dropped.json'));
+    zone.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer }));
+  }, contents);
+  await drop(popup, JSON.stringify(generic));
+  await popup.getByText('dropped.json').waitFor();
+  assert.ok(await fill.isEnabled());
+  await drop(popup, '{}', '{}');
+  await popup.getByText(/one JSON answer file/).waitFor();
+  await drop(popup, '{');
+  await popup.getByText(/Choose a valid JSON/).waitFor();
+  assert.deepEqual(await popup.evaluate(() => JSON.parse(localStorage.data).answerFile.answers), generic);
+  const droppedTab = await openImporter('Replace JSON file');
+  await Promise.all([droppedTab.waitForEvent('close'), drop(droppedTab, '{"Country":"France"}')]);
+  assert.deepEqual(await popup.evaluate(() => JSON.parse(localStorage.data).answerFile.answers), { Country: 'France' });
 });
 
 test('MCP popup shares one form, previews answers after reopening and waits for approval', async t => {
@@ -988,7 +1196,7 @@ test('Manual web chat replaces stale clipboard text, opens Claude and reviews a 
   t.after(() => browser.close());
   const page = await browser.newPage();
   await page.route('https://form.test/', route => route.fulfill({ contentType: 'text/html',
-    body: '<form><label>City <input id="city"></label><label>Name <input value="Already answered"></label><button>Submit</button></form>' }));
+    body: '<form><label>City <input id="city"></label><label>Name <input value="Already answered"></label><label>Full name <input id="fullname"></label><label>Gmail <input id="email"></label><button>Submit</button></form>' }));
   await page.goto('https://form.test/');
   const run = await extensionRunner(t, page);
   const popup = await browser.newPage({ viewport: { width: 432, height: 600 } });
@@ -1002,6 +1210,11 @@ test('Manual web chat replaces stale clipboard text, opens Claude and reviews a 
       storage: { local: {
         get: async () => JSON.parse(localStorage.data || '{}'),
         set: async data => { localStorage.data = JSON.stringify({ ...await browser.storage.local.get(), ...data }); },
+        remove: async keys => {
+          const data = await browser.storage.local.get();
+          for (const key of keys) delete data[key];
+          localStorage.data = JSON.stringify(data);
+        },
         onChanged: { addListener() {} },
       } },
       permissions: { request: async () => true },
@@ -1024,7 +1237,8 @@ test('Manual web chat replaces stale clipboard text, opens Claude and reviews a 
   assert.match(prompt, /"question":"City"/);
   assert.doesNotMatch(prompt, /Make another set of exam/);
   await popup.click('#openChat');
-  assert.equal(await popup.evaluate(() => window.opened), 'https://chatgpt.com/');
+  await popup.waitForFunction(() => window.opened === 'https://chatgpt.com/');
+  await popup.click('#advanced summary');
   await popup.locator('.modes').getByText('MCP').click();
   await popup.selectOption('#assistant', 'codex');
   const { default: manifest } = await import('../src/extension/manifest.json', { with: { type: 'json' } });
@@ -1061,8 +1275,8 @@ test('Manual web chat replaces stale clipboard text, opens Claude and reviews a 
   await popup.getByText(/Prompt copied/).waitFor();
   assert.equal(await readClipboard(), prompt);
   await popup.click('#openChat');
-  assert.equal(await popup.evaluate(() => window.opened), 'https://claude.ai/new');
-  assert.doesNotMatch(prompt, /Already answered|form.test/);
+  await popup.waitForFunction(() => window.opened === 'https://claude.ai/new');
+  assert.doesNotMatch(prompt, /Already answered|form.test|Full name|Gmail/);
   await popup.evaluate(() => {
     Object.defineProperty(navigator, 'clipboard', { value: { writeText: async () => { throw Error('blocked'); } } });
   });
@@ -1074,13 +1288,134 @@ test('Manual web chat replaces stale clipboard text, opens Claude and reviews a 
   await popup.fill('#reply', '{"ref":"wrong","answers":["Paris"]}');
   await popup.click('#preview');
   await popup.getByText(/does not match/).waitFor();
-  await popup.fill('#reply', '```json\n' + JSON.stringify({ ref, answers: ['Paris'] }) + '\n```');
+  await popup.fill('#reply', '```json\n' + JSON.stringify({ ref, answers: ['Paris', 'Invented', 'bad@example.org'] }) + '\n```');
   await popup.click('#preview');
+  await popup.getByLabel('Full name').fill('Test User');
+  await popup.getByLabel('Gmail').fill('invalid');
+  await popup.click('[value=include]');
+  assert.ok(await popup.isVisible('#personal'));
+  await popup.getByLabel('Gmail').fill('');
+  await popup.click('[value=include]');
   await popup.getByText('Paris', { exact: true }).waitFor();
+  assert.doesNotMatch(await popup.textContent('#webItems'), /Invented|bad@example/);
+  assert.match(await popup.textContent('#webItems'), /Test User/);
+  assert.doesNotMatch(await popup.evaluate(() => localStorage.data), /Test User/);
+  assert.equal(await page.inputValue('#city'), '');
+  assert.equal(await popup.isChecked('#remember'), false);
+  await popup.check('#remember');
+  await popup.click('#applyWeb');
+  await popup.getByText(/Filled 2 of 3/).waitFor();
+  assert.equal(await page.inputValue('#fullname'), 'Test User');
+  assert.equal(await page.inputValue('#email'), '');
+  assert.equal(await page.inputValue('#city'), 'Paris');
+  const memory = () => popup.evaluate(() => Object.entries(JSON.parse(localStorage.data)).filter(([key]) => key.startsWith('memory:')));
+  assert.equal((await memory())[0][1][0].answer, 'Paris');
+  assert.doesNotMatch(JSON.stringify(await memory()), /Test User|Full name|form.test|Gmail/);
+  await page.reload();
+  await popup.goto('https://popup.test/welcome.html');
+  await popup.click('#profiles summary');
+  await popup.fill('[name=label]', 'School');
+  await popup.fill('[name=fullName]', 'Example User');
+  await popup.click('#profileForm .primary');
+  await popup.waitForSelector('#deleteProfile');
+  await popup.goto('https://popup.test/panel.html');
+  await popup.click('#fillOptions');
+  await popup.selectOption('#activeProfile', { label: 'School' });
+  await popup.check('#hybrid');
+  await popup.click('#options [value=save]');
+  await popup.waitForFunction(() => document.querySelector('#manualPrompt').value.includes('No chat needed'));
+  await popup.click('#preview');
+  await popup.waitForSelector('#personal');
+  assert.equal(await popup.getByLabel('Full name').inputValue(), 'Example User');
+  await popup.click('[value=include]');
+  await popup.getByText('Paris', { exact: true }).waitFor();
+  await popup.goto('https://popup.test/welcome.html');
+  await popup.click('#profiles summary');
+  await popup.selectOption('#profileList', { label: 'School' });
+  await popup.click('#deleteProfile');
+  await popup.waitForSelector('#deleteProfile', { state: 'hidden' });
+  await popup.click('#clearMemory');
+  await popup.getByText('Remembered answers cleared.').waitFor();
+  assert.deepEqual(await memory(), []);
+  assert.doesNotMatch(await popup.evaluate(() => localStorage.data), /Example User/);
+});
+
+test('full Google Forms chat recovers only missing answers across popup closes and fills the reviewed sections', async t => {
+  const browser = await chromium.launch({ executablePath: process.env.FORM_SIFT_CHROMIUM });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const url = 'https://docs.google.com/forms/d/e/phase2/viewform';
+  const items = [[1, 'City', null, 0, [[1]]], [2, 'Next section', null, 8, null],
+    [3, 'City', null, 0, [[3]]], [4, 'Language', null, 2, [[4, [['Python'], ['Rust']]]]]];
+  await page.route(url, route => route.fulfill({ contentType: 'text/html', body: `
+    <script>var FB_PUBLIC_LOAD_DATA_ = ${JSON.stringify([null, [null, items]])};</script>
+    <form action="/forms/d/e/phase2/formResponse" onsubmit="event.preventDefault();window.submitted=true">
+      <input type="hidden" name="pageHistory" value="0">
+      <label>City <input id="city"></label><label>Name <input value="Saved"></label>
+      <button type="button" onclick="window.first=city.value;city.value='';this.form.pageHistory.value='0,1';document.querySelector('fieldset').hidden=false;this.remove()">Next</button>
+      <fieldset hidden><legend>Language</legend><label><input type="radio" name="lang">Python</label><label><input type="radio" name="lang" id="rust">Rust</label></fieldset>
+      <button type="submit">Submit</button>
+    </form>` }));
+  await page.goto(url);
+  const run = await extensionRunner(t, page);
+  const popup = await browser.newPage();
+  popup.setDefaultTimeout(6000);
+  await popup.route('https://popup.test/*', route => route.fulfill({ path: 'src/extension' + new URL(route.request().url()).pathname }));
+  await popup.exposeFunction('extensionMessage', msg => run.send(msg));
+  await popup.addInitScript(url => {
+    window.browser = {
+      tabs: { query: async () => [{ id: 1, url }] },
+      storage: {
+        local: { get: async () => ({ answerMode: 'file', keySource: 'chatgpt' }), set: async () => {}, onChanged: { addListener() {} } },
+        session: {
+          get: async key => ({ [key]: JSON.parse(sessionStorage[key] || 'null') }),
+          set: async entries => { for (const [k, v] of Object.entries(entries)) sessionStorage[k] = JSON.stringify(v); },
+          remove: async key => sessionStorage.removeItem(key),
+        },
+      },
+      permissions: { request: async () => true },
+      runtime: { sendMessage: msg => window.extensionMessage(msg) },
+    };
+  }, url);
+  await popup.goto('https://popup.test/panel.html');
+  const readPrompt = async () => {
+    await popup.waitForSelector('#copyPrompt:enabled');
+    const lines = (await popup.inputValue('#manualPrompt')).split('\n');
+    return [JSON.parse(lines.at(-2)).ref, JSON.parse(lines.at(-1))];
+  };
+  const [ref, questions] = await readPrompt();
+  assert.deepEqual(questions.map(q => [q.section, q.question]), [[1, 'City'], [2, 'City'], [2, 'Language']]);
+  await popup.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await popup.evaluate(text => navigator.clipboard.writeText(text), JSON.stringify({ ref, answers: ['Paris', null, 'Python'] }));
+  await popup.focus('#reply');
+  await popup.keyboard.press('Control+v');
+  await popup.locator('#webItems summary').first().click();
+  await popup.locator('#webItems textarea').first().fill('Manila');
+  await popup.locator('#webItems summary').last().click();
+  await popup.selectOption('#webItems select', 'Rust');
+  await popup.click('#retryMissing');
+  await popup.waitForSelector('#resetPrompt:visible');
+  await popup.reload();
+  const [retryRef, missing] = await readPrompt();
+  assert.notEqual(ref, retryRef);
+  assert.deepEqual(missing.map(q => [q.section, q.question]), [[2, 'City']]);
+  await popup.fill('#reply', JSON.stringify({ ref: retryRef, answers: ['Tokyo'] }));
+  await popup.click('#preview');
   assert.equal(await page.inputValue('#city'), '');
   await popup.click('#applyWeb');
-  await popup.getByText(/Filled 1 of 1/).waitFor();
-  assert.equal(await page.inputValue('#city'), 'Paris');
+  await popup.getByText(/Filled 3 of 3/).waitFor();
+  assert.equal(await page.evaluate(() => window.first), 'Manila');
+  assert.equal(await page.inputValue('#city'), 'Tokyo');
+  assert.ok(await page.isChecked('#rust'));
+  assert.equal(await page.evaluate(() => window.submitted), undefined);
+  assert.equal(await popup.evaluate(() => sessionStorage.length), 0);
+  await page.reload();
+  const snapshot = await run.send({ type: 'web-scan', tabId: 1, url, full: true });
+  await page.fill('#city', 'Manual edit');
+  const result = await run({ mode: 'file', url, webQuestions: snapshot, answers: { City: 'London' } });
+  assert.match(result, /Form changed/);
+  assert.equal(await page.inputValue('#city'), 'Manual edit');
+  assert.equal(await page.evaluate(() => window.first), undefined);
 });
 
 test('web replies validate exact choices, skipped answers and form identity', async () => {
@@ -1221,4 +1556,89 @@ test('web connector popup uses the separate web port and distinguishes tunnel re
   await popup.click('#mcpToggle');
   await popup.getByText('Start web connection').waitFor();
   assert.equal(await popup.locator('#connector').isVisible(), false);
+});
+
+test('remembered answers stay with their form and smart matching skips ambiguous or incompatible answers', async () => {
+  const { memoryKey, savedLookup, rememberAnswers, profileValue } = await import('../src/extension/saved.js');
+  const google = 'https://docs.google.com/forms/d/e/demo/';
+  assert.equal(await memoryKey(google + 'viewform?usp=sharing'), await memoryKey(google + 'formResponse'));
+  assert.notEqual(await memoryKey('https://form.test/?id=one'), await memoryKey('https://form.test/?id=two'));
+  const row = { question: 'City', section: 1, type: 'text', multiple: false, choices: [], maxLength: -1 };
+  const email = { ...row, question: 'Gmail' };
+  assert.equal(profileValue({ ...row, question: 'First name' }, { fullName: 'Test User' }), undefined);
+  const saved = rememberAnswers([], [row, email], ['Paris', 'private@example.org']);
+  assert.equal(saved.length, 1);
+  assert.deepEqual(rememberAnswers(saved, [row], [null]), []);
+  assert.deepEqual(rememberAnswers([], [row, row], ['Paris', 'London']), []);
+  assert.equal(savedLookup(undefined, saved)({ ...row, section: 2 }), undefined);
+  assert.equal(savedLookup(undefined, saved, true)({ ...row, question: 'Please enter your city:' }), 'Paris');
+  assert.equal(savedLookup({ 'City?': 'Paris', 'City:': 'London' }, [], true)(row), undefined);
+  assert.equal(savedLookup({ 'City?': 'Paris' }, [], true)({ ...row, type: 'radio', choices: ['London'] }), undefined);
+});
+
+test('hybrid fill batches only missing questions and validates every batch before writing', async t => {
+  const browser = await chromium.launch({ executablePath: process.env.FORM_SIFT_CHROMIUM });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const labels = ['Full name', 'Gmail', 'Student ID', 'Phone', 'Please enter your city:', 'Country',
+    ...Array.from({ length: 7 }, (_, i) => 'Problem ' + i)];
+  await page.route('https://form.test/', route => route.fulfill({ contentType: 'text/html',
+    body: '<form>' + labels.map(label => '<label>' + label + ' <input></label>').join('') + '</form>' }));
+  await page.goto('https://form.test/');
+  const run = await extensionRunner(t, page);
+  const calls = [];
+  let invalid = true;
+  t.mock.method(globalThis, 'fetch', async (_, options) => {
+    const data = JSON.parse(JSON.parse(options.body).input);
+    calls.push(Object.values(data).map(row => row.question));
+    const answers = Object.fromEntries(Object.keys(data).map(key => [key, 'ok']));
+    if (invalid && calls.length === 2) delete answers.q2;
+    return Response.json({ status: 'completed', output: [{ type: 'message', content: [
+      { type: 'output_text', text: JSON.stringify(answers) },
+    ] }] });
+  });
+  const config = { mode: 'groq', model: 'test', apiKey: 'dummy', autoNext: false, url: page.url(),
+    batch: true, smart: true, profile: { fullName: 'Test User', email: 'test@example.org', studentId: '001' },
+    answers: { City: 'Paris' }, memory: [{ question: 'Country', type: 'text', choices: [], multiple: false, section: 1, answer: 'France' }] };
+  assert.match(await run({ ...config, url: page.url() + 'other' }), /original form/);
+  assert.match(await run(config), /mismatched answers/);
+  assert.deepEqual(calls, [labels.slice(6, 11), labels.slice(11)]);
+  assert.equal(await page.locator('input').evaluateAll(rows => rows.some(row => row.value)), false);
+  invalid = false;
+  assert.match(await run(config), /Filled 12 of 13/);
+  assert.deepEqual(await page.locator('input').evaluateAll(rows => rows.map(row => row.value)),
+    ['Test User', 'test@example.org', '001', '', 'Paris', 'France', ...Array(7).fill('ok')]);
+});
+
+test('Local lists installed models with permission and keeps a manual choice when Ollama goes offline', async t => {
+  const browser = await chromium.launch({ executablePath: process.env.FORM_SIFT_CHROMIUM });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  await page.route('https://popup.test/*', route => route.fulfill({ path: 'src/extension' + new URL(route.request().url()).pathname }));
+  await page.addInitScript(() => {
+    window.browser = {
+      tabs: { query: async () => [{ id: 1, url: 'https://form.test/' }] },
+      storage: { local: { get: async () => ({ answerMode: 'ollama' }), set: async () => {}, onChanged: { addListener() {} } } },
+      permissions: { contains: async () => false, request: async p => p.origins[0] === 'http://127.0.0.1/*' },
+      runtime: { sendMessage: async () => {} },
+    };
+    window.calls = [];
+    window.fetch = async url => {
+      calls.push(url);
+      if (calls.length > 1) throw new TypeError('Offline');
+      return Response.json({ models: [{ name: 'small' }, { name: 'large' }] });
+    };
+  });
+  await page.goto('https://popup.test/panel.html');
+  assert.deepEqual(await page.evaluate(() => calls), []);
+  await page.click('#detectModels');
+  await page.getByText(/2 installed/).waitFor();
+  assert.deepEqual(await page.evaluate(() => calls), ['http://127.0.0.1:11434/api/tags']);
+  assert.equal(await page.inputValue('#model'), 'small');
+  assert.equal(await page.locator('#localModels option').count(), 2);
+  await page.fill('#model', 'custom');
+  await page.click('#detectModels');
+  await page.getByText(/Cannot reach Ollama/).waitFor();
+  assert.equal(await page.inputValue('#model'), 'custom');
 });

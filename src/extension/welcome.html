@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Set up AutoQuiz</title>
+<link rel="stylesheet" href="panel.css">
+<body class="welcome">
+<main>
+  <header class="brand"><h1>&gt; AutoQuiz</h1></header>
+  <form class="import-actions">
+    <h2>How would you like to answer forms?</h2>
+    <p>You can switch sources anytime in the extension.</p>
+    <label for="source">Preferred answer source</label>
+    <select id="source">
+      <option value="chatgpt">ChatGPT (web)</option>
+      <option value="claude">Claude (web)</option>
+      <option value="gemini">Gemini (web)</option>
+      <option value="other">Other web chat</option>
+      <option value="json">JSON answer key</option>
+      <option value="cloud">Cloud AI</option>
+      <optgroup label="Advanced settings">
+        <option value="ollama">Local AI (Ollama)</option>
+        <option value="mcp">MCP assistant</option>
+      </optgroup>
+    </select>
+    <p id="hint" aria-live="polite"></p>
+    <label id="auto"><input type="checkbox" checked> Auto-next on Google Forms</label>
+    <label id="notifyOption" hidden><input type="checkbox" id="notify"> Notify me when a fill finishes</label>
+    <p>To show unanswered counts on the toolbar, open AutoQuiz on a form and enable detection for that site.</p>
+    <p>AutoQuiz preserves existing answers. You review and submit the form yourself.</p>
+    <button type="submit">Save preferences</button>
+    <button type="button" id="skip">Skip setup</button>
+  </form>
+  <details id="profiles">
+    <summary>Personal profiles and answer memory</summary>
+    <p>Stored unencrypted in this browser. Choose a profile in Fill options when you want to use it.</p>
+    <form id="profileForm" class="import-actions" autocomplete="off">
+      <label for="profileList">Saved profiles</label>
+      <select id="profileList"></select>
+      <label>Profile name<input name="label" required maxlength="60" placeholder="School"></label>
+      <label>Full name<input name="fullName" maxlength="200"></label>
+      <label>Email<input name="email" type="email" maxlength="254"></label>
+      <label>Phone<input name="phone" type="tel" maxlength="40"></label>
+      <label>Student ID<input name="studentId" maxlength="80"></label>
+      <label>Section<input name="section" maxlength="100"></label>
+      <div class="file-actions">
+        <button class="primary">Save profile</button>
+        <button type="button" id="deleteProfile" hidden>Delete profile</button>
+      </div>
+    </form>
+    <p>Remembered web chat answers are separate from profiles and JSON keys.</p>
+    <button type="button" id="clearMemory">Clear all remembered answers</button>
+  </details>
+  <section hidden>
+    <h2>You're all set</h2>
+    <p>Open a form and click AutoQuiz in your browser’s Extensions menu.</p>
+    <p id="guide"></p>
+    <button id="finish" class="primary">Finish setup</button>
+  </section>
+  <p role="status" hidden></p>
+</main>
+<script type="module" src="welcome.js"></script>
+</body>
+</html>

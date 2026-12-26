@@ -1,5 +1,5 @@
 // Firefox serializes this function into the active tab's isolated extension world.
-export function scanFields(token, expectedPage, pending, cancellable = false, exportOnly = false, sharedUrl = null, watch = false) {
+export function scanFields(token, expectedPage, pending, cancellable = false, exportOnly = false, sharedUrl = null, watch = false, countOnly = false) {
   if (sharedUrl && location.href !== sharedUrl) throw new Error('The shared page changed. Scan again.');
   const scannedUrl = location.href;
   if (expectedPage) {
@@ -134,7 +134,7 @@ export function scanFields(token, expectedPage, pending, cancellable = false, ex
             && (exportOnly || !parts.some(node => node?.value))) {
           entries.push({
             data: { question, type: dateWidget ? 'date' : 'time', choices: [], multiple: false, maxLength: -1 },
-            controls, temporal: { parts, meridiem },
+            controls, options: [], temporal: { parts, meridiem },
           });
         }
         continue;
@@ -223,14 +223,91 @@ export function scanFields(token, expectedPage, pending, cancellable = false, ex
     });
     return parts.every((node, i) => !node || (node.value && Number(node.value) === Number(values[i])));
   }
+  const currentPage = () => location.href === scannedUrl && root.isConnected
+    && (!history || root.querySelector('[name="pageHistory"]')?.value === history);
+  function state({ controls, choice, customDropdown, temporal }) {
+    if (choice) return controls.map(checked);
+    if (controls[0].matches('select')) return [...controls[0].options].map(option => option.selected);
+    if (customDropdown) return [selectedOption(controls[0])?.textContent ?? null];
+    if (temporal) return controls.map(node => node === temporal.meridiem ? selectedOption(node)?.textContent : node.value);
+    return [controls[0].value];
+  }
+  function identity({ controls, choice, choiceLabel, customDropdown, options }) {
+    const field = controls[0];
+    const heading = (field.closest(questionItem) || group(field))?.querySelector('legend, [role="heading"], [data-automation-id="questionTitle"]');
+    const labels = choice ? controls.map(choiceLabel) : customDropdown ? dropdownOptions(field).map(optionLabel)
+      : options.length ? [...field.options].map(option => option.label) : [label(field)];
+    return JSON.stringify([heading?.innerText, field.name, heading ? '' : field.placeholder, labels]);
+  }
+  function available(entry) {
+    return currentPage() && entry.controls.every(node => node.isConnected && visible(node) && !node.matches(unavailable))
+      && identity(entry) === entry.identity;
+  }
+  function changed(node) {
+    node.dispatchEvent(new Event('input', { bubbles: true }));
+    node.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  async function restore(entry) {
+    if (!available(entry) || JSON.stringify(state(entry)) !== entry.after) return false;
+    const { controls, before, choice, options, temporal } = entry;
+    const field = controls[0];
+    if (choice) {
+      controls.forEach((node, i) => {
+        if (checked(node) === before[i]) return;
+        if (!node.matches('input')) {
+          node.click();
+          return;
+        }
+        node.checked = before[i];
+        changed(node);
+      });
+      if (field.matches('[role=checkbox]')) {
+        const deadline = Date.now() + 1000;
+        while (controls.some(checked) && Date.now() < deadline) await delay();
+      }
+    } else if (options.length) {
+      [...field.options].forEach((option, i) => { option.selected = before[i]; });
+      if (!before.some(Boolean)) field.selectedIndex = -1;
+      changed(field);
+    } else {
+      controls.forEach((node, i) => {
+        if (node === temporal?.meridiem) return;
+        const prototype = node.matches('textarea') ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        Object.getOwnPropertyDescriptor(prototype, 'value').set.call(node, before[i]);
+        changed(node);
+      });
+    }
+    return JSON.stringify(state(entry)) === JSON.stringify(before);
+  }
+  const committed = new Set();
+  const attempted = new Map();
+  function report() {
+    const skipped = [];
+    let undoable = 0;
+    entries.forEach((entry, index) => {
+      if (committed.has(index)) {
+        if (entry.after) undoable++;
+        return;
+      }
+      const unchanged = available(entry) && JSON.stringify(state(entry)) === JSON.stringify(entry.before);
+      const retry = attempted.has(index) && unchanged;
+      skipped.push({ index, question: entry.data.question, retry, reason: entry.reason ??
+        (!unchanged ? 'Field changed or unavailable' : attempted.has(index) ? 'Control rejected the answer' : 'No answer supplied') });
+    });
+    return { token, section, total: entries.length, filled: committed.size, undoable, skipped };
+  }
   async function apply(answers) {
-    let filled = 0;
+    if (cancellable) globalThis.autoQuizLast = { token, act };
     for (const [index, answer] of answers) {
       if (cancellable && !await (globalThis.browser ?? globalThis.chrome).runtime.sendMessage({ type: 'continue-fill', token })) break;
-      const { controls, options, choice, choiceLabel, customDropdown, data, initialValue, temporal } = entries[index];
+      const entry = entries[index];
+      const { controls, options, choice, choiceLabel, customDropdown, data, initialValue, temporal } = entry;
       const field = controls[0];
-      if (location.href !== scannedUrl) break;
-      if (controls.some((node) => !node.isConnected || !visible(node) || node.matches(unavailable))) continue;
+      if (!available(entry) || JSON.stringify(state(entry)) !== JSON.stringify(entry.before)) {
+        entry.reason = 'Field changed or unavailable';
+        continue;
+      }
+      attempted.set(index, answer);
       if (temporal) {
         if (!await applyTemporal(temporal, data.type, answer)) continue;
       } else if (customDropdown) {
@@ -240,7 +317,11 @@ export function scanFields(token, expectedPage, pending, cancellable = false, ex
         if (data.multiple || data.type === 'radio') {
           if (controls.some((node, i) => choiceLabel(node) !== data.choices[i])) continue;
         }
-        if (!data.multiple && data.type === 'checkbox' && answer[0] === 1) continue;
+        if (!data.multiple && data.type === 'checkbox' && answer[0] === 1) {
+          attempted.delete(index);
+          entry.reason = 'Left unchecked as requested';
+          continue;
+        }
         const selected = answer.map(position => controls[position]);
         selected.forEach(node => node.click());
         // Hosted choice widgets can update their checked state after the click handler returns.
@@ -261,15 +342,22 @@ export function scanFields(token, expectedPage, pending, cancellable = false, ex
           const prototype = field.matches('textarea') ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
           const candidate = field.cloneNode();
           candidate.value = answer;
-          if (!candidate.value || !candidate.validity.valid) continue;
+          if (!candidate.value || !candidate.validity.valid) {
+            entry.reason = 'Answer fails field validation';
+            continue;
+          }
           Object.getOwnPropertyDescriptor(prototype, 'value').set.call(field, candidate.value);
           value = candidate.value;
         }
-        field.dispatchEvent(new Event('input', { bubbles: true }));
-        field.dispatchEvent(new Event('change', { bubbles: true }));
+        changed(field);
         if (options.length ? answer.some((i) => !options[i].selected) : field.value !== value) continue;
       }
-      filled++;
+      committed.add(index);
+      attempted.delete(index);
+      const after = state(entry);
+      // Hosted radios and dropdowns may have no way to return to an empty selection.
+      if (!customDropdown && (!choice || controls.every(node => node.matches('input, [role=checkbox]')))
+          && (!temporal?.meridiem || after.at(-1) === entry.before.at(-1))) entry.after = JSON.stringify(after);
       if (watch && !document.hidden) {
         field.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
         const runtime = (globalThis.browser ?? globalThis.chrome).runtime;
@@ -277,13 +365,48 @@ export function scanFields(token, expectedPage, pending, cancellable = false, ex
         await new Promise(resolve => setTimeout(resolve, 400));
       }
     }
-    return filled;
+    return cancellable ? report() : committed.size;
   }
+  async function act(action, index) {
+    if (!currentPage()) throw Error('This section is no longer open.');
+    if (action === 'jump') {
+      const entry = entries[index];
+      if (!entry || !available(entry)) throw Error('This question is no longer available.');
+      const field = entry.controls[0];
+      field.scrollIntoView({ block: 'center', behavior: 'instant' });
+      field.focus({ preventScroll: true });
+      return true;
+    }
+    if (action === 'retry') {
+      const retry = report().skipped.filter(row => row.retry).map(row => [row.index, attempted.get(row.index)]);
+      return apply(retry);
+    }
+    if (action === 'undo') {
+      let restored = 0;
+      for (const index of committed) {
+        const entry = entries[index];
+        if (entry.after && await restore(entry)) restored++;
+        entry.after = null;
+      }
+      const result = report();
+      for (const row of result.skipped) row.retry = false;
+      attempted.clear();
+      return { ...result, restored };
+    }
+    throw Error('Unknown fill action.');
+  }
+  if (countOnly) return entries.length;
   const questions = entries.map(({ data, controls }) => ({
     ...data, section,
     ...(exportOnly ? { required: controls.some(node => node.required || node.closest('[aria-required="true"]')) } : {}),
   }));
   if (exportOnly) return questions;
+  if (token && (!expectedPage || pending)) {
+    for (const entry of entries) {
+      entry.before = state(entry);
+      entry.identity = identity(entry);
+    }
+  }
   if (pending) {
     // Chromium reorders object keys during script injection. Question and choice order still matter.
     const signature = row => JSON.stringify(row, Object.keys(row).sort());
@@ -293,7 +416,7 @@ export function scanFields(token, expectedPage, pending, cancellable = false, ex
     }
     return apply(pending.answers);
   }
-  if (!expectedPage) globalThis.formSiftRun = { token, isCurrent: () => location.href === scannedUrl, apply };
+  if (token && !expectedPage) globalThis.formSiftRun = { token, isCurrent: () => location.href === scannedUrl, apply };
   return questions;
 }
 
@@ -346,6 +469,12 @@ export function applyFields(token, answers) {
   return run.apply(answers);
 }
 
+export function reviewFields(token, action, index) {
+  const last = globalThis.autoQuizLast;
+  if (!last || last.token !== token) throw Error('The form was reloaded or changed. Start a new fill.');
+  return last.act(action, index);
+}
+
 // Google can replace the document or update the section in place.
 export function googleSection(expectedForm, advanceFrom) {
   const formId = location.pathname.match(/^\/forms\/(?:u\/\d+\/)?d\/(?:e\/)?([\w-]+)\/(?:viewform|formResponse)$/)?.[1];
@@ -366,8 +495,36 @@ export function googleSection(expectedForm, advanceFrom) {
   if (advanceFrom !== undefined) {
     if (advanceFrom !== section) return { stopped: 'The section changed during filling.' };
     if (!next || invalid) return { invalid, advanced: false };
+    const missing = node => {
+      if (!visible(node) || node.matches(':disabled, [aria-disabled=true]')) return false;
+      if (node.matches(':invalid')) return true;
+      if (node.matches('input[type=radio]')) return !node.checked && (!node.name ||
+        ![...form.querySelectorAll('input[type=radio]:checked')].some(other => other.name === node.name));
+      if (node.matches('input[type=checkbox]')) return !node.checked;
+      if (node.matches('input, textarea, select')) return !node.value.trim();
+      if (node.matches('[role=radio], [role=checkbox]')) return node.getAttribute('aria-checked') !== 'true';
+      if (node.querySelector(':checked, [aria-checked=true], [aria-selected=true]:not([data-value=""])')) return false;
+      const fields = [...node.querySelectorAll('input, textarea, select')].filter(visible);
+      return !fields.length || fields.some(missing);
+    };
+    const required = [...form.querySelectorAll('input:required, textarea:required, select:required, [aria-required=true]')].find(missing)
+      || [...form.querySelectorAll('[role=listitem] [role=heading]')]
+        .filter(node => visible(node) && /\*\s*$/.test(node.innerText))
+        .map(node => node.closest('[role=listitem]'))
+        .find(node => node.querySelector('input,textarea,select,[role=checkbox],[role=radio],[role=listbox]') && missing(node));
+    if (required) {
+      required.scrollIntoView({ block: 'center' });
+      required.focus({ preventScroll: true });
+      return { stopped: 'Required answer missing or invalid. Check the highlighted answers before continuing.' };
+    }
     next.click();
     return { advanced: true };
   }
   return { formId, section, history, invalid, url: location.href };
+}
+
+export function sitePattern(url) {
+  if (!/^https?:\/\//.test(url)) return null;
+  const { protocol, hostname } = new URL(url);
+  return protocol + '//' + hostname + '/*';
 }
