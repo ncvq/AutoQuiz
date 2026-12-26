@@ -1,4 +1,4 @@
-# AutoQuiz
+# [![AutoQuiz](docs/assets/autoquiz-banner.svg)](docs/assets/autoquiz-demo.mp4 "Watch the full-screen demo (1 min 21 sec)")
 
 AutoQuiz fills unanswered fields in your current browser tab and keeps existing answers. **Review the results and submit the form yourself.**
 
